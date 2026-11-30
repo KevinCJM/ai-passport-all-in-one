@@ -110,6 +110,7 @@ void setWidth(lv_obj_t* o,int32_t v){if(!same(o,LV_STYLE_WIDTH,0,v))lv_obj_set_w
 // Same palette as the home screen and status bar.
 constexpr uint32_t kBg = 0x021018, kPanel = 0x0a2230, kBorder = 0x103d51, kText = 0xeaf4ff, kMuted = 0x9bbbd1;
 constexpr uint32_t kAccent = 0x4bffc4, kWarn = 0xffbf77;
+constexpr uint32_t kRadioArt = 0xffc861;  // 收音机 tile: its menu icon's amber (appIcon), not the old salmon users asked to change
 constexpr int kRows = kSettingsRows;  // settings list
 constexpr int kCells = 9;  // menu: a 3 x 3 page of icons
 constexpr unsigned kDrawRows = 20;
@@ -470,7 +471,7 @@ void initMedia(lv_obj_t* screen){
     lv_obj_set_style_line_width(mediaDial,2,LV_PART_INDICATOR);lv_obj_set_style_line_width(mediaDial,1,LV_PART_ITEMS);lv_obj_set_style_line_width(mediaDial,1,LV_PART_MAIN);
     lv_obj_set_style_line_color(mediaDial,lv_color_hex(kMuted),LV_PART_INDICATOR);lv_obj_set_style_line_color(mediaDial,lv_color_hex(kBorder),LV_PART_ITEMS);lv_obj_set_style_line_color(mediaDial,lv_color_hex(kBorder),LV_PART_MAIN);
     setTextFont(mediaDial,&lv_font_montserrat_14,LV_PART_INDICATOR);setTextColor(mediaDial,lv_color_hex(kMuted),LV_PART_INDICATOR);
-    mediaNeedle=lv_obj_create(lower);box(mediaNeedle,0,0,3,30,0xff6b5f,1);
+    mediaNeedle=lv_obj_create(lower);box(mediaNeedle,0,0,3,30,kAccent,1);
     mediaNext=label(lower,12,33,200,LV_FONT_DEFAULT,kMuted);lv_obj_set_height(mediaNext,20);
     mediaNote=label(mediaRoot,12,236,216,LV_FONT_DEFAULT,kWarn);lv_obj_set_height(mediaNote,20);
     mediaList=lv_obj_create(mediaRoot);box(mediaList,0,34,240,223,kBg);
@@ -522,10 +523,13 @@ void renderMedia(const Model& model){
         }
         return;
     }
-    setBgColor(mediaArt,lv_color_hex(count?0xff8a73:kBorder),0);
+    setBgColor(mediaArt,lv_color_hex(count?kRadioArt:kBorder),0);
     setLabel(mediaArtIcon,count?LV_SYMBOL_VOLUME_MAX:LV_SYMBOL_REFRESH);
     setLabel(mediaName,name);setLabel(mediaMeta,meta);setLabel(mediaDetail,detail);
-    setLabel(mediaNext,live?model.liveLines[2]:"下一个：示例");setLabel(mediaNote,live?model.liveLines[3]:"");
+    setLabel(mediaNext,live?model.liveLines[2]:"下一个：示例");
+    // 选台 was only in the scrolling footer and went unnoticed («想听广州或者北京的就要切换城市»): say it here.
+    const char* note=live?model.liveLines[3]:"";
+    setLabel(mediaNote,*note?note:"长按上键：选台 · 换地区");setTextColor(mediaNote,lv_color_hex(*note?kWarn:kMuted),0);
     const bool playing=!strcmp(state,"正在播放");
     if(playing)snprintf(text,sizeof(text),"● LIVE · %s",state);else snprintf(text,sizeof(text),"● %s",state);
     setLabel(mediaStatus,text);

@@ -291,16 +291,22 @@
         "Windows 网关退出后重启失败：串口仍被上一个 SerialBridge 占着",
         "Windows 读不到 RSSI，离座锁屏误以为离开而锁屏",
         "Windows 默认 GBK，读 passport_menu.js 等 UTF-8 文件报错",
-        "窗口版 exe 每启动一个助手子进程就弹一个控制台窗口"
+        "窗口版 exe 每启动一个助手子进程就弹一个控制台窗口",
+        "Windows USB 能找到端口却一直连不上：桥接 socket 留着 connect 的 1 秒超时，链路空闲 1 秒就被拆掉重连",
+        "Windows「电脑状态」每次都显示「连接已断开，请重试」：monitor 调了 Unix 才有的 os.getloadavg"
       ],
       "trigger_actions": [
         "修改 passport_computer_link.SerialBridge、guard_rssi、打包选项或子进程启动方式"
       ],
       "related_paths": [
+        ".github/workflows/windows-assistant.yml",
+        "scripts/build_passport_assistant_windows.py",
+        "scripts/passport_ai_sessions.py",
+        "scripts/passport_assistant.py",
         "scripts/passport_computer_link.py",
         "scripts/passport_services.py",
-        "scripts/build_passport_assistant_windows.py",
-        "scripts/passport_assistant.py"
+        "tests/test_passport_services.py",
+        "tests/test_passport_windows.py"
       ],
       "affected_modules": [
         "computer_assistant"
@@ -313,7 +319,10 @@
         "Windows 上 guard_rssi 返回 'usb'",
         "打包时 --python-option 'X utf8'，源码运行设 PYTHONUTF8=1",
         "main() 在 Windows 给 Popen 默认 CREATE_NO_WINDOW",
-        "Mac 仍由网关直接打开 /dev/cu.*（TIOCEXCL），桥接只在 Windows"
+        "Mac 仍由网关直接打开 /dev/cu.*（TIOCEXCL），桥接只在 Windows",
+        "SerialBridge 连上网关后 settimeout(None)；tests/test_passport_windows 的桥接测试空闲 1.5 秒仍须在线",
+        "Services 里只用跨平台接口（psutil.getloadavg，不用 os.getloadavg）；monitor 测试在 Windows CI 里跑",
+        "AISessions.processes（ps -axo、lsof、.app）只在 macOS 有效，Windows 返回 []；新加的电脑侧命令先确认 Windows 有没有"
       ],
       "safe_observation_methods": [
         "tests/test_passport_windows.py（pty 代替 COM 口）",

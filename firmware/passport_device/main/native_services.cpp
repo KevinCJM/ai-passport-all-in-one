@@ -1145,13 +1145,16 @@ esp_http_client_handle_t NativeServices::openStream(const char* url,int timeoutM
 }
 // 收音机: the stream is read on its own small task into a ring of compressed audio (32 KiB is about 4 s of 64k
 // MP3), so a WiFi pause drains the ring instead of the speaker's 40 ms of DMA. Playback starts, and starts again
-// after running dry, only once the ring holds start() bytes: a weak link gives a few short pauses, not stutter.
+// after running dry, only once the ring holds start() bytes. A live stream arrives at the rate it plays, so the
+// ring never fills past the level playback (re)started at: that level is the whole cushion for the next WiFi
+// pause. Qingting sends ~67 KB at connect (the first start fills at once) and then exactly 8 KB/s, so after a
+// dry ring 3/8 (1.5 s at most) ran dry again and again on a weak link; 3/4 waits up to 3 s once instead.
 struct StreamReader {
     esp_http_client_handle_t client{};
     StreamBufferHandle_t ring{};size_t size{};
     SemaphoreHandle_t done{};TaskHandle_t task{};
     std::atomic<bool> stop{},running{};std::atomic<int> result{};
-    size_t start()const{return size*3/8;}
+    size_t start()const{return size*3/4;}
     static void run(void* argument){
         auto& r=*static_cast<StreamReader*>(argument);
         uint8_t chunk[512];unsigned stalls=0;
@@ -1191,14 +1194,14 @@ void NativeServices::media(){
     RadioPrefs chosen{};if(!mediaLoad("radio",chosen)||chosen.region>std::size(kRadioRegions))chosen.region=0;
     const auto pick=[&]{return chosen.region?pickRegion(chosen.region-1):pickRadios(prefs.city,prefs.province);};
     auto radios=pick();unsigned total=radios.count;
-    const char* note=*prefs.city||chosen.region?"":"手机配置页可选择所在城市";
+    const char* note="";  // the page shows how to pick a region here; no city is said in the area line
     const auto station=[&](unsigned i)->const RadioStation&{return kRadioStations[radios.index[i]];};
     const auto show=[&](const char* state,const char* phase="ready"){
         static constexpr const char* tiers[]{"本地","省内","全国"};const auto& s=station(index);
         char meta[40]{},area[96]{},upcoming[96]{};
         snprintf(meta,sizeof(meta),"%s%s",chosen.region?kRadioRegions[s.region]:tiers[static_cast<unsigned>(radioTier(s,prefs.city,prefs.province))],s.url?"":" · 64k");
         if(chosen.region)snprintf(area,sizeof(area),"收听地区：%s",kRadioRegions[chosen.region-1]);
-        else if(*prefs.city)snprintf(area,sizeof(area),"所在城市：%s",prefs.city);else copy(area,"全国与网络电台");
+        else if(*prefs.city)snprintf(area,sizeof(area),"所在城市：%s",prefs.city);else copy(area,"全国电台 · 手机页可设城市");
         if(total>1)snprintf(upcoming,sizeof(upcoming),"下一个：%s",station((index+1)%total).name);
         const char* lines[]{meta,area,upcoming,note};
         mediaIndex_=index;mediaCount_=total;playing_=playing;mediaRegion_=chosen.region;copy(mediaHome_,prefs.city);

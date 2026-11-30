@@ -22,7 +22,7 @@ from passport_identity import paired_port
 from passport_paths import helper, user_data, codex_command, PACKAGED
 from passport_i18n import T
 
-VERSION='0.1.27-preview'
+VERSION='0.1.28-preview'
 LABEL='local.ai-passport.assistant'
 WINDOWS=sys.platform=='win32'
 UI_PORT=8768
@@ -200,7 +200,7 @@ class Controller:
         try:
             gateway=start_gateway(port,18763,19548,log)
             nonce=secrets.token_hex(16);self.code=nonce[:6];self.status='正在配对，请在胸牌上确认'
-            started=time.monotonic();begun=False
+            started=time.monotonic();begun=busy=False
             while not self.stop.wait(.5) and time.monotonic()-started<65:
                 if gateway.poll() is not None:raise ConnectionError('USB 连接断开：换一根数据线或 USB 口，再点「配对」')
                 connection=http.client.HTTPConnection('127.0.0.1',18763,timeout=2)
@@ -208,7 +208,10 @@ class Controller:
                     connection.request('GET' if begun else 'POST','/pair',body=None if begun else json.dumps({'nonce':nonce}),headers={'X-Passport-Pair':nonce,'Content-Type':'application/json'})
                     response=connection.getresponse();raw=response.read(1024)
                     if response.status==404:raise ValueError('设备固件尚未支持电脑配对')
-                    if response.status==403:raise ValueError('配对已取消或过期')
+                    # 400 then 403: not our lost reply but an earlier attempt's pairing, still open for its 60 s.
+                    if response.status==403:raise ValueError('胸牌上还有上一次配对：在胸牌上取消或等 1 分钟再点「配对」' if busy else '配对已取消或过期')
+                    # The first POST reached the badge but its reply was lost: the retry is refused as busy; poll it.
+                    if response.status==400 and not begun:begun=busy=True;continue
                     if response.status!=200:raise ValueError('配对请求被设备拒绝')
                     data=json.loads(raw);begun=True
                     if data.get('state')=='approved':

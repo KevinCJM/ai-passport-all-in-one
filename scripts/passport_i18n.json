@@ -417,6 +417,7 @@
 "胸牌「AI 控制器」页列出 24 小时内 Codex、Claude Code、Gemini Agy、Cursor、OpenCode 的对话，AI 回复完的那一行带提示。在胸牌上选中对话按确认，电脑就打开它，光标停在输入框，胸牌转到语音输入：确认说话，上键发送，下键删除。": "The badge's AI Control page lists Codex, Claude Code, Gemini Agy, Cursor and OpenCode chats from the last 24 h, marking those the AI has answered. Pick one and press OK: the computer opens it with the cursor in the input box and the badge switches to Dictation (OK to speak, Up to send, Down to delete).",
 "胸牌上存着全书的 {}%–{}%，读到 {}": "The badge holds {}%–{}% of the book, at {}",
 "胸牌上存着全书的 {}%–{}%，读到 {} · 同步出错：{}": "The badge holds {}%–{}% of the book, at {} · sync error: {}",
+"胸牌上还有上一次配对：在胸牌上取消或等 1 分钟再点「配对」": "An earlier pairing is still open on the badge: cancel it there or wait a minute, then click Pair",
 "胸牌写入失败，原配置仍然保留": "The badge couldn't save; the old settings stay",
 "胸牌已连接 · {}": "Badge connected · {}",
 "胸牌最近听到的": "Recently heard by the badge",

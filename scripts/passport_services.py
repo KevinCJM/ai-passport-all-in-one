@@ -369,12 +369,13 @@ class Services:
         self.previous_net=(now,net)
         swap=psutil.swap_memory();used=memory.total-memory.available
         # The writable APFS data volume; "/" is the sealed system snapshot.
-        disk=psutil.disk_usage('/System/Volumes/Data' if os.path.isdir('/System/Volumes/Data') else '/')
-        battery=psutil.sensors_battery();uptime=int(time.time()-psutil.boot_time());load=os.getloadavg()[0]
+        # Windows: the system drive; os.getloadavg does not exist there (psutil emulates it), which failed the whole page.
+        disk=psutil.disk_usage('/System/Volumes/Data' if os.path.isdir('/System/Volumes/Data') else os.environ.get('SystemDrive','')+'\\' if sys.platform=='win32' else '/')
+        battery=psutil.sensors_battery();uptime=int(time.time()-psutil.boot_time());load=psutil.getloadavg()[0]
         self.details['monitor']={'cpu_percent':cpu,'memory_percent':memory.percent,'memory_total':memory.total,
                                  'memory_used':used,'swap_used':swap.used,'network_up_bytes_s':up,'network_down_bytes_s':down,
                                  'disk_percent':disk.percent,'disk_free':disk.free,'battery_percent':battery and battery.percent,
-                                 'charging':bool(battery and battery.power_plugged),'load_1m':load,'uptime_s':uptime,'source':'macOS psutil'}
+                                 'charging':bool(battery and battery.power_plugged),'load_1m':load,'uptime_s':uptime,'source':'psutil'}
         return {'state':'实时数据','value':f'CPU {cpu:.0f}%',
                 'metrics':{'cpu':round(cpu),'ram':round(memory.percent),'memory_used':used,'memory_total':memory.total,'net_up':round(up),'net_down':round(down),
                            'disk':round(disk.percent),'disk_free':disk.free,'battery':round(battery.percent) if battery else -1,

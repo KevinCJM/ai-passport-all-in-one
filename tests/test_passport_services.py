@@ -58,6 +58,15 @@ class ServiceTests(TestCase):
         self.assertLessEqual({'cpu':42,'ram':70,'memory_total':1000,'memory_used':700,'net_up':100,'net_down':200}.items(),data['metrics'].items())
         processes.assert_not_called();self.assertNotIn('top_processes',service.details['monitor'])
 
+    def test_monitor_runs_without_os_getloadavg(self):
+        # Windows has no os.getloadavg; using it failed 电脑状态 with 「连接已断开，请重试」 on every read.
+        service=Services.__new__(Services);service.details={};service.previous_net=(8,NS(bytes_sent=0,bytes_recv=0))
+        saved=passport_services.os.__dict__.pop('getloadavg',None)
+        try:data=service.monitor()
+        finally:
+            if saved:passport_services.os.getloadavg=saved
+        self.assertIn('cpu',data['metrics'])
+
     def test_quota_keeps_real_windows_and_omits_task_names(self):
         service=Services.__new__(Services);service.details={};service.seen_completions=set();service.claude_snapshot=lambda:[];service.usage_snapshot=lambda *a:[]
         service.codex=NS(snapshot=lambda:{'windows':[{'usedPercent':11,'windowDurationMins':10080,'resetsAt':123}], 'tasks':[{'id':'one','event':'task_complete','event_id':'event','title':'PRIVATE_TASK_TITLE','event_at':'now'}]})

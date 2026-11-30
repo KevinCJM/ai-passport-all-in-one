@@ -46,7 +46,9 @@ class SerialBridge:
             self.process=subprocess.Popen(command+['--port',str(free)],stdout=log,stderr=subprocess.STDOUT)
             until=time.monotonic()+5
             while self.socket is None:
-                try:self.socket=socket.create_connection(('127.0.0.1',free),1)
+                # The 1 s is for the connect only: kept on the socket, an idle second (LCP resends are ~1 s apart)
+                # timed out recv() and tore the bridge down, so Windows USB never stayed connected.
+                try:self.socket=socket.create_connection(('127.0.0.1',free),1);self.socket.settimeout(None)
                 except OSError:
                     if self.process.poll() is not None or time.monotonic()>until:raise ConnectionError('PPP gateway did not start')
                     time.sleep(.1)

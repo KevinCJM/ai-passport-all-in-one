@@ -55,6 +55,7 @@ class SerialTest(unittest.TestCase):
             received = b''; until = time.monotonic() + 5
             while len(received) < 9 and time.monotonic() < until: received += os.read(master, 64)
             self.assertEqual(received, b'\x7e\xff\x03hello\x7e')
+            time.sleep(1.5)  # an idle link (no PPP frames for over a second) must not end the bridge
             self.assertIsNone(bridge.poll())
             bridge.process.kill(); bridge.process.wait()
             until = time.monotonic() + 5
@@ -172,6 +173,47 @@ class StartMenuTest(unittest.TestCase):
         with patch.object(opener, 'index', return_value=apps):
             self.assertTrue(mac.open('微信').endswith('打开 微信'))
         self.assertEqual(launched, [listing[0]['AppID']])
+
+
+class WindowsPathTest(unittest.TestCase):
+    def test_ai_sessions_skip_the_macos_process_scan(self):
+        # ps -axo / lsof do not exist on Windows; raising there emptied AI 控制器's conversation rows.
+        import passport_ai_sessions
+        with patch.object(passport_ai_sessions.sys, 'platform', 'win32'), patch('passport_ai_sessions.subprocess.run') as run:
+            self.assertEqual(passport_ai_sessions.AISessions.processes(None), [])
+        run.assert_not_called()
+
+    def pair(self, statuses):
+        """pair_device against a badge that answers `statuses` in turn; returns the error text or None."""
+        import tempfile
+        import passport_assistant as app
+        answers = iter(statuses)
+        class Connection:
+            def __init__(self, *a, **k): pass
+            def request(self, method, *a, **k): self.method = method
+            def getresponse(self):
+                status = next(answers)
+                body = json.dumps({'state': 'approved', 'mac': 'aa:bb:cc:dd:ee:ff', 'api_token': 'x'}).encode()
+                return SimpleNamespace(status=status, read=lambda n: body)
+            def close(self): pass
+        controller = app.Controller.__new__(app.Controller)
+        with tempfile.TemporaryDirectory() as folder:
+            controller.directory = Path(folder); controller.path = Path(folder) / 'device.json'; controller.stop = threading.Event()
+            gateway = SimpleNamespace(poll=lambda: None, terminate=lambda: None, wait=lambda t=None: 0)
+            with patch.object(app, 'paired_port', return_value='COM7'), patch.object(app, 'start_gateway', return_value=gateway), \
+                 patch.object(app.http.client, 'HTTPConnection', Connection), patch.object(app, 'save_config') as save, \
+                 patch.object(controller.stop, 'wait', return_value=False):
+                try: controller.pair_device('aa:bb:cc:dd:ee:ff', [])
+                except ValueError as error: return str(error)
+                save.assert_called_once()
+
+    def test_pairing_retry_refused_as_busy_polls_the_first_request(self):
+        # The first POST reached the badge but its reply was lost: the retry's 400 must not end pairing.
+        self.assertIsNone(self.pair([400, 200]))
+
+    def test_pairing_busy_with_an_earlier_attempt_says_so(self):
+        self.assertIn('上一次配对', self.pair([400, 403]))
+        self.assertEqual(self.pair([403]), '配对已取消或过期')
 
 
 if __name__ == '__main__':

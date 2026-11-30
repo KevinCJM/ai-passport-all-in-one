@@ -246,6 +246,9 @@ void init(SystemSettings &settings) {
     for (const auto &item : init)
         ESP_ERROR_CHECK(esp_lcd_panel_io_tx_param(panelIo, item.command, item.data, item.length));
     ESP_ERROR_CHECK(esp_lcd_panel_invert_color(panel, true));
+    // 开机花屏: GRAM powers up as noise (no reset pin), and the first UI frame comes only after WiFi/BLE start;
+    // paint it black before display-on. One 20-row band (the SPI transfer size), freed at once.
+    if(auto band=std::unique_ptr<uint16_t[]>(new(std::nothrow)uint16_t[240*20]))fill(0,band.get(),20);
     ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel, true));
     ledc_timer_config_t backlightTimer{};backlightTimer.speed_mode=LEDC_LOW_SPEED_MODE;backlightTimer.duty_resolution=LEDC_TIMER_8_BIT;backlightTimer.timer_num=LEDC_TIMER_0;backlightTimer.freq_hz=5000;backlightTimer.clk_cfg=LEDC_AUTO_CLK;
     ESP_ERROR_CHECK(ledc_timer_config(&backlightTimer));

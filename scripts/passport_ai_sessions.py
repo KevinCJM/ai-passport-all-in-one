@@ -15,6 +15,7 @@ import re
 import shlex
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 from datetime import datetime,timezone
@@ -342,6 +343,9 @@ class AISessions:
 
     def processes(self):
         """The AI CLIs running now: [(tool, args, cwd, the .app hosting it or '', tty)]."""
+        # ps -axo, lsof and .app hosts are macOS: on Windows `ps` is missing and the raise dropped the conversation
+        # rows (home) or failed the page (list). The conversations still list there, without where they run.
+        if sys.platform=='win32':return []
         table={}
         for line in subprocess.run(['ps','-axo','pid=,ppid=,tty=,args='],capture_output=True,text=True,timeout=5).stdout.splitlines():
             pid,ppid,tty,args=(line.split(None,3)+['','',''])[:4]
