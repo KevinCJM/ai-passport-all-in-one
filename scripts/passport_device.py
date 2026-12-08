@@ -316,7 +316,8 @@ class Device:
     if event:self.submit_event(event)
    except Exception as error:
     with self.lock:
-     self.state['companion_error']=type(error).__name__
+     # The message, not just the class: a SerialException alone can't tell a port held by another program from a gone one.
+     self.state['companion_error']=(type(error).__name__+': '+str(error))[:240]
      self.state['missing_characteristic']=str(getattr(error,'char_specifier',''))
      from bleak.exc import BleakError
      if isinstance(error,BleakError):self.state['bluetooth_error']=str(error)[:240]
