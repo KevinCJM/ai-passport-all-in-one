@@ -327,6 +327,54 @@ void noiseRun(void*) {
     chiming = false; noiseRunning = false;
 }
 
+// ---- 摩斯电码 ----
+// What the page asks to play, copied over by morseTick; a new seq replaces what plays (a keyed sign cuts the last
+// one short, an empty pattern only stops it).
+struct MorseShared { char play[morse::kPlay]; uint16_t seq; uint8_t wpm, tone; };
+MorseShared morseShared; portMUX_TYPE morseMux = portMUX_INITIALIZER_UNLOCKED;
+std::atomic<bool> morseStop{}, morseRunning{};
+uint16_t morseSeq() { portENTER_CRITICAL(&morseMux); const uint16_t seq = morseShared.seq; portEXIT_CRITICAL(&morseMux); return seq; }
+// A sine from a table at the page's tone, 5 ms rising and falling edges (no clicks), the speaker's DMA keeping time.
+void morseRun(void*) {
+    static int16_t sine[256];
+    if (!sine[64]) for (unsigned i = 0; i < 256; ++i) sine[i] = static_cast<int16_t>(12000 * sinf(2 * float(M_PI) * i / 256));
+    if (!board::audioOpen(false)) { morseRunning = false; return; }
+    constexpr unsigned kRate = 16000, kEdge = kRate / 200;
+    char play[morse::kPlay]; uint16_t seen = 0; unsigned failures = 0; int16_t block[160];
+    while (!morseStop && failures < 100) {
+        uint8_t wpm, tone; uint16_t seq;
+        portENTER_CRITICAL(&morseMux); seq = morseShared.seq; memcpy(play, morseShared.play, sizeof(play)); wpm = morseShared.wpm; tone = morseShared.tone; portEXIT_CRITICAL(&morseMux);
+        if (seq == seen) { vTaskDelay(pdMS_TO_TICKS(10)); continue; }
+        seen = seq;
+        const unsigned unit = kRate * morse::unitMs(wpm) / 1000;
+        const uint32_t step = uint32_t(morse::kTones[tone % std::size(morse::kTones)]) * 256 * 65536 / kRate;
+        uint32_t phase = 0; unsigned filled = 0; bool cut = false, sign = false;
+        // Each sign is a tone, then the gap after it (1 unit, 3 between letters, 7 between words).
+        for (const char* p = play; *p && !cut; ++p) {
+            const bool on = *p == '.' || *p == '-';
+            unsigned length = on ? (*p == '.' ? 1 : 3) * unit : 0, gap = on ? unit : ((*p == '/' ? 7 : 3) - (sign ? 1 : 0)) * unit;
+            sign = on;
+            for (unsigned n = 0, total = length + gap; n < total && !cut; ++n) {
+                int32_t v = 0;
+                if (n < length) {
+                    const unsigned edge = std::min({n, length - 1 - n, kEdge});
+                    v = int32_t(sine[phase >> 16 & 255]) * int32_t(edge) / int32_t(kEdge); phase += step;
+                }
+                block[filled++] = static_cast<int16_t>(v);
+                if (filled == std::size(block)) {
+                    filled = 0;
+                    if (board::speaker(block, std::size(block), kRate, 1)) failures = 0; else if (++failures >= 100) cut = true;
+                    if (morseStop || morseSeq() != seen) cut = true;
+                }
+            }
+        }
+        if (filled && !cut) { std::fill(block + filled, std::end(block), int16_t(0)); board::speaker(block, std::size(block), kRate, 1); }
+        if (!cut || morseSeq() == seen) board::silence();
+    }
+    board::silence(); board::audioClose();
+    morseRunning = false;
+}
+
 // ---- 语音唤醒 ----
 // ESP-SR WakeNet9s "你好小智". Its weights stay in flash: srmodels.bin is written to the free region after the identity
 // card (flash_passport_device.py) and registered here as the partition "model" esp_srmodel_init() looks for, so the
@@ -859,7 +907,29 @@ void walkieStatus(char* output, size_t size) {
              walkieErrors.load(), walkieStack.load(), walkieHeap.load(), walkieLastError.load());
 }
 bool wakeHolding() { return wakeRunning; }
-bool codecHolding() { return wakeRunning || soundRunning || noiseRunning || walkieRunning; }
+bool codecHolding() { return wakeRunning || soundRunning || noiseRunning || walkieRunning || morseRunning; }
+// 摩斯电码: the task plays while the page is open and awake, once nothing else holds the codec. True when time
+// changed the page (an answer moved on, 发报 checked a character) or 翻译 highlights the letter playing.
+bool morseTick(Runtime& runtime, bool awake, bool codecFree) {
+    if (runtime.active() != App::Morse || !awake) {
+        if (morseRunning) { morseStop = true; for (unsigned i = 0; i < 50 && morseRunning; ++i) vTaskDelay(pdMS_TO_TICKS(10)); }
+        return false;
+    }
+    auto& v = runtime.model.page.morse;
+    portENTER_CRITICAL(&morseMux);
+    if (morseShared.seq != v.playSeq) { memcpy(morseShared.play, v.play, sizeof(v.play)); morseShared.seq = v.playSeq; }
+    morseShared.wpm = v.wpm; morseShared.tone = v.tone;
+    portEXIT_CRITICAL(&morseMux);
+    if (!morseRunning && codecFree && !soundRunning && !noiseRunning && !wakeRunning && !walkieRunning) {
+        morseStop = false; morseRunning = true;
+        if (xTaskCreate(taskMain<morseRun>, "morse", 3072, nullptr, 2, nullptr) != pdPASS) morseRunning = false;
+    }
+    // The page animates while it plays; the frame after the end shows it stopped.
+    static uint16_t shown; static bool sounding;
+    const bool playing = v.playing(static_cast<uint32_t>(esp_timer_get_time() / 1000));
+    if (v.version == shown && playing == sounding) return false;
+    shown = v.version; sounding = playing; return true;
+}
 void wakeStatus(char* output, size_t size) {
     // ..., then mic frames seen and the room level (frames fed to the model = chunks [5] * chunk [4] / 960).
     snprintf(output, size, "[%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u]", wakeState.load(), wakeError.load(), wakeHeap.load(), wakeLargest.load(),

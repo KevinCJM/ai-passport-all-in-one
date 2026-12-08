@@ -14,6 +14,9 @@ bool soundTick(Runtime& runtime,bool awake);
 bool noiseTick(Runtime& runtime,bool codecFree);
 // 语音唤醒: listens for 你好小智 while listen is true (the setting is on and the home page is idle); hearing it
 // opens 小智语音, which starts listening at once. True when the page changed.
+// 摩斯电码: plays what the page asks (page.morse.play) on a task of its own while the page is open and awake;
+// codecFree: no native task holds the codec. True when the page should redraw.
+bool morseTick(Runtime& runtime,bool awake,bool codecFree);
 bool wakeTick(Runtime& runtime,bool listen);
 bool wakeListening();
 // True from the wake task's start until its memory is freed: NativeServices waits for that before starting.

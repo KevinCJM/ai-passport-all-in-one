@@ -264,7 +264,7 @@ static int addHeard(Runtime& r,App page,const char* heard){
     switch(page){
     case App::Status:return r.addStatus(heard);case App::Wheel:return r.addWheel(heard);case App::Todo:return r.addTodo(heard);
     case App::Ledger:return r.addLedger(heard);case App::Health:return r.addHealth(heard);case App::Calc:return r.addCalc(heard);
-    case App::Alarm:return r.addAlarm(heard);case App::Countdown:return r.addCountdown(heard);default:return -1;
+    case App::Alarm:return r.addAlarm(heard);case App::Countdown:return r.addCountdown(heard);case App::Morse:return r.addMorse(heard);default:return -1;
     }
 }
 #ifdef PASSPORT_DEVICE
@@ -274,6 +274,8 @@ App LiveServices::command(const char* heard,uint64_t now){
     auto& m=runtime_.model;
     // "倒计时 5 分钟" starts 倒计时 (闹钟 opens on it).
     if(strstr(heard,"计时")||strstr(heard,"定时"))if(const unsigned seconds=parseTimer(heard)){runtime_.startTimer(seconds);return App::Alarm;}
+    // "用摩斯电码发 SOS" opens 摩斯电码 playing it (a bare "摩斯电码" just opens the page, below).
+    if(m.voiceJump&&(strstr(heard,"摩斯")||strstr(heard,"摩尔斯"))){char text[morse::kText];if(morse::clean(heard,text,sizeof(text))){copy(morseHeard_,heard);return App::Morse;}}
     const App page=spokenApp(heard);
     if(page==App::Chat||(page!=App::Count&&m.voiceJump))return page;
     // "查一下 G7" opens 高铁查询 on that train (说功能名跳转 on).
@@ -574,7 +576,7 @@ bool LiveServices::tick(uint64_t now) {
         else if(active==App::Train)runtime_.addTrain(heard);
         else if(*heard)runtime_.addMemo(heard,now);else copy(model.lastNotice,"没有听清，请再说一次");
         native_->memoTaken();dirty=true;
-        if(go!=App::Count){runtime_.switchTo(go);if(go==App::Train&&*trainHeard_){runtime_.addTrain(trainHeard_);trainHeard_[0]=0;}return true;}
+        if(go!=App::Count){runtime_.switchTo(go);if(go==App::Train&&*trainHeard_){runtime_.addTrain(trainHeard_);trainHeard_[0]=0;}if(go==App::Morse&&*morseHeard_){runtime_.addMorse(morseHeard_);morseHeard_[0]=0;}return true;}
     }
     if(voiceJob_&&native_->idle()&&!native_->busy()){voiceJob_=0;dirty=true;}
     if(active==App::Translate)if(const auto* t=native_->translated()){

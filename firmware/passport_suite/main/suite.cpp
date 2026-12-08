@@ -72,8 +72,17 @@ constexpr Profile kProfiles[] = {
     {"book", "电子书", 0, false, false},
     {"health", "健康记录", 0, false, false, "健康"},
     {"train", "高铁查询", 0, false, false, "高铁"},
+    {"morse", "摩斯电码", 0, true, false},
 };
 static_assert(std::size(kProfiles) == static_cast<unsigned>(App::Count));
+}
+namespace {
+uint32_t morseNow() { return static_cast<uint32_t>(esp_timer_get_time() / 1000); }
+// 摩斯电码's settings, saved as they change (tone as index + 1, so 0 still means "never saved").
+void saveMorse(Model& m) {
+    const auto& v = m.page.morse;
+    if (!SettingsStore::saveByte("morse_wpm", v.wpm) || !SettingsStore::saveByte("morse_tone", v.tone + 1) || !SettingsStore::saveByte("morse_lvl", v.level)) strcpy(m.lastNotice, "保存失败");
+}
 }
 namespace {
 StaticSemaphore_t ledgerLockStorage;
@@ -482,6 +491,7 @@ bool Runtime::longKey(bool up, uint64_t now) {
         return true;
     }
     if (active_ == App::Wifi) { m.wifiTab = (m.wifiTab + (up ? 3 : 1)) % 4; m.wifiIndex = 0; return true; }
+    if (active_ == App::Morse) { m.lastNotice[0] = 0; morse::tab(m.page.morse, up, morseNow(), esp_random()); return true; }
     if (active_ == App::Motion) { m.tools.motionAlarm = static_cast<uint8_t>((m.tools.alarm() + (up ? 1 : 2)) % 3); if (!SettingsStore::saveTools(m.tools)) strcpy(m.lastNotice, "保存失败"); return true; }
     // 白噪音: long Up/Down set the volume (main hands it to the codec); 闹钟: in an alarm's clock they move it an hour,
     // in the list a long Down asks to delete the picked alarm and a second one deletes it.
@@ -977,6 +987,20 @@ int Runtime::voiceControl(const char* action, const char* text, int value, char*
     if (is("番茄钟暂停")) { if (!m.focusRunning) return fail("番茄钟没有在走"); m.action(App::Focus, now_); return say("番茄钟已暂停"); }
     if (is("番茄钟重置")) { m.focusRunning = m.focusFinished = false; m.focusRemaining = m.focusDuration; return say("番茄钟已重置"); }
     if (is("秒表开始")) { if (!m.swRunning) { m.swStarted = us; m.swRunning = true; } switchTo(App::Stopwatch); return say("秒表开始"); }
+    // 摩斯电码: open a tab (摩斯听码, 摩斯发报, 摩斯码表), or set the speed (value WPM).
+    if (!strncmp(action, "摩斯", 6)) {
+        int tab = -1; for (unsigned i = 0; i < morse::kTabCount; ++i) if (!strcmp(action + 6, morse::kTabs[i])) tab = int(i);
+        if (!strcmp(action + 6, "速度")) {
+            if (value < morse::kMinWpm || value > morse::kMaxWpm) return fail("速度要在 5-30 WPM 之间");
+            if (active_ != App::Morse) switchTo(App::Morse);
+            m.page.morse.wpm = static_cast<uint8_t>(value); saveMorse(m);
+            snprintf(out, size, "摩斯电码速度 %d WPM", value); return 1;
+        }
+        if (tab < 0) return fail("没有这个摩斯电码操作");
+        if (active_ != App::Morse) switchTo(App::Morse);
+        morse::enter(m.page.morse, uint8_t(tab), morseNow(), esp_random()); ++m.page.morse.version;
+        snprintf(out, size, "已打开摩斯电码 · %s", morse::kTabs[tab]); return 1;
+    }
     if (is("秒表暂停")) { if (!m.swRunning) return fail("秒表没有在走"); m.swBase += us - m.swStarted; m.swRunning = false; return say("秒表已暂停"); }
     if (is("秒表清零")) { m.swRunning = false; m.swBase = 0; m.swLapCount = 0; m.swLaps = {}; return say("秒表已清零"); }
     if (is("白噪音播放")) {
@@ -1070,6 +1094,14 @@ bool Runtime::voiceQuery(const char* kind, char* out, size_t size) {
         VoiceLines l{out, size};
         for (unsigned i = 0; i < count; ++i) l.line("%s 还有 %d 天", items[i].name, items[i].days);
         if (!l.n) snprintf(out, size, "没有倒数日");
+        return true;
+    }
+    if (is("摩斯")) {
+        uint8_t level = SettingsStore::loadByte("morse_lvl"), wpm = SettingsStore::loadByte("morse_wpm");
+        if (active_ == App::Morse) { level = m.page.morse.level; wpm = m.page.morse.wpm; }
+        if (level < morse::kFirstLevel || level > morse::kLevels) level = morse::kFirstLevel;
+        if (wpm < morse::kMinWpm || wpm > morse::kMaxWpm) wpm = morse::kWpm;
+        snprintf(out, size, "摩斯电码第 %u 级（共 %u 级），在练 %.*s，速度 %u WPM", level, morse::kLevels, int(level), morse::kKoch, wpm);
         return true;
     }
     if (is("天气")) {
@@ -1318,6 +1350,12 @@ bool Runtime::addCalc(const char* heard) {
     m.calcCount = static_cast<uint8_t>(std::min<size_t>(m.calcCount + 1u, rows.size())); m.calcIndex = 0; m.lastNotice[0] = 0;
     return true;
 }
+bool Runtime::addMorse(const char* heard) {
+    auto& m = model; auto& v = m.page.morse;
+    if (!morse::say(v, heard, morseNow())) { strcpy(m.lastNotice, "摩斯电码只能发英文字母、数字和标点"); return false; }
+    snprintf(m.lastNotice, sizeof(m.lastNotice), "摩斯电码：%s", v.text); ++v.version;
+    return true;
+}
 bool Runtime::addRate(const char* heard) {
     auto& m = model;
     const char* codes[8]; const unsigned count = spokenCurrencies(heard, codes, std::size(codes));
@@ -1486,6 +1524,14 @@ Result Runtime::switchTo(App target, bool failAlloc, bool failStart) {
         m.ledgerIndex = m.ledgerTop = 0; m.ledgerArmed = false; m.listenAt = 0;
     }
     if (target == App::Calc) { model.calcCount = model.calcIndex = 0; model.listenAt = 0; }
+    if (target == App::Morse) {
+        auto& v = model.page.morse; v = {};
+        const uint8_t wpm = SettingsStore::loadByte("morse_wpm"), tone = SettingsStore::loadByte("morse_tone"), level = SettingsStore::loadByte("morse_lvl");
+        v.wpm = wpm >= morse::kMinWpm && wpm <= morse::kMaxWpm ? wpm : morse::kWpm;
+        v.tone = tone && tone <= std::size(morse::kTones) ? tone - 1 : morse::kTone;
+        v.level = level >= morse::kFirstLevel && level <= morse::kLevels ? level : morse::kFirstLevel;
+        model.lastNotice[0] = 0; morse::enter(v, 0, morseNow(), esp_random());
+    }
     if (target == App::Health) {
         auto& m = model; SettingsStore::loadHealthPrefs(m.healthPrefs); editHealth(m.page.health, [](HealthBook&) { return false; });
         m.healthView = m.healthRow = m.healthIndex = m.healthTop = m.healthSetRow = 0; m.healthArmed = false; m.listenAt = 0;
@@ -1818,6 +1864,14 @@ void Runtime::key(Key key, uint64_t now) {
         }
         if (n <= 2 && key == Key::Confirm) { changed = scoreUndo(s); strcpy(m.lastNotice, changed ? "已撤销上一分" : "还没有得分"); }
         if (changed && !SettingsStore::saveScore(s)) strcpy(m.lastNotice, "保存失败");
+    } else if (active_ == App::Morse) {
+        // 18 of the last 20 right in 听码 unlocks the next character (the notice says which); 设置 saves as it changes.
+        auto& m = model; auto& v = m.page.morse; m.lastNotice[0] = 0; const uint8_t level = v.level;
+        const auto press = key == Key::Up ? morse::Press::Up : key == Key::Down ? morse::Press::Down : morse::Press::Confirm;
+        if (morse::key(v, press, morseNow(), esp_random()) == 2) {
+            saveMorse(m);
+            if (v.tab == 0 && v.level > level) snprintf(m.lastNotice, sizeof(m.lastNotice), "升到第 %u 级，新字符 %c", v.level, morse::kKoch[v.level - 1]);
+        }
     } else if (active_ == App::Stopwatch) {
         auto& m = model; const uint64_t us = esp_timer_get_time();
         if (key == Key::Confirm) { if (m.swRunning) m.swBase += us - m.swStarted; else m.swStarted = us; m.swRunning = !m.swRunning; }
@@ -2230,6 +2284,7 @@ void Runtime::tick(uint64_t now) {
     if(active_==App::Focus&&!wasFinished&&model.focusFinished)lastInput_=now;
     auto& m = model;
     if (m.noisePlaying && m.noiseUntil && now >= m.noiseUntil) { m.noisePlaying = false; m.noiseUntil = 0; }
+    if (active_ == App::Morse && morse::tick(m.page.morse, morseNow(), esp_random())) ++m.page.morse.version;
     if (m.alarmRinging && now >= m.alarmRingAt + 180) m.alarmRinging = false;
     if (m.todoRinging && now >= m.todoRingAt + 180) endTodoRing(TodoRing::Stop);
     // 对讲机: a talk ends by itself after kWalkieTalk seconds; a page a call opened goes back once the call is over.

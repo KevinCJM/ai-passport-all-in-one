@@ -117,7 +117,7 @@ void domainTests(Runtime& runtime) {
     puts("CASE_PASS foreground_only_timer_pause_notifications");
 }
 void settingsTests(Runtime& runtime){
-    CHECK(kFunctions.size()==48&&kFunctions.back()==App::Settings&&kFunctions[0]==App::Chat);
+    CHECK(kFunctions.size()==49&&kFunctions.back()==App::Settings&&kFunctions[0]==App::Chat);
     // Physical long-confirm emits Back: each step must follow the hierarchy.
     for(auto app:kFunctions){
         CHECK(runtime.switchTo(app)==Result::Ok);runtime.model.settingsPage=SettingsPage::List;
@@ -522,6 +522,51 @@ void ledgerTests(Runtime& runtime){
     CHECK(runtime.selection()==kFunctions.size()-1);uiRender(runtime);uiCapture("menu_page6");
     forget();settimeofday(&saved,nullptr);
     puts("CASE_PASS ledger");
+}
+// 摩斯电码: the five tabs drawn, keys through 听码 and 发报, a phrase said, the settings kept in NVS, the voice routes.
+// Its timing runs on the wall clock, so a slow emulator may judge 发报 on a pause first: the checks allow either.
+void morseTests(Runtime& runtime){
+    auto& m=runtime.model;auto& v=m.page.morse;
+    const auto defaults=[]{SettingsStore::saveByte("morse_wpm",0);SettingsStore::saveByte("morse_tone",0);SettingsStore::saveByte("morse_lvl",0);};
+    defaults();
+    CHECK(runtime.switchTo(App::Morse)==Result::Ok&&v.tab==0&&v.wpm==morse::kWpm&&v.level==morse::kFirstLevel&&v.count==2&&*v.play);
+    CHECK(profile(App::Morse).audio&&menuCatalogIndex(App::Morse)==34&&menuPageOf(34)==4);  // after 背单词, in 学习 · 影音
+    m.lastNotice[0]=0;v.playUntil=0;uiRender(runtime);uiCapture("morse_listen");
+    while(v.options[v.pick]!=v.target)runtime.key(Key::Down,920);
+    runtime.key(Key::Confirm,920);CHECK(v.phase==1&&v.right==1&&v.total==1);uiRender(runtime);uiCapture("morse_listen_right");
+    runtime.key(Key::Up,921);CHECK(v.phase==0);  // any key: the next question
+    v.pick=v.count;uiRender(runtime);uiCapture("morse_listen_again");
+    // 发报: Up a dot, Down a dash; Confirm judges at once.
+    runtime.longKey(false,922);CHECK(v.tab==1&&!*v.keyed&&!v.phase);
+    v.target='K';runtime.key(Key::Down,922);runtime.key(Key::Up,922);runtime.key(Key::Down,922);CHECK(!strcmp(v.keyed,"-.-")||v.phase);
+    if(!v.phase){uiRender(runtime);uiCapture("morse_send");runtime.key(Key::Confirm,923);}
+    CHECK(v.phase==1&&v.sent=='K');
+    runtime.key(Key::Up,923);CHECK(!v.phase);v.target='A';runtime.key(Key::Down,924);if(!v.phase)runtime.key(Key::Confirm,924);
+    CHECK(v.phase==2&&v.sent=='T'&&!strcmp(v.play,".-"));uiRender(runtime);uiCapture("morse_send_wrong");
+    runtime.key(Key::Down,925);CHECK(!v.phase&&v.target=='A'&&v.hint);  // the same one again, its code shown
+    // 码表
+    runtime.longKey(false,926);CHECK(v.tab==2);for(int i=0;i<12;++i)runtime.key(Key::Down,926);CHECK(v.chart==12);
+    runtime.key(Key::Confirm,926);CHECK(!strcmp(v.play,"--"));uiRender(runtime);uiCapture("morse_chart");
+    // 翻译: a preset, then what was said.
+    runtime.longKey(false,927);CHECK(v.tab==3&&v.preset==1&&!strcmp(v.text,"SOS"));
+    CHECK(!runtime.addMorse("你好")&&strstr(m.lastNotice,"英文字母"));
+    CHECK(runtime.addMorse("用摩斯电码发 hello world")&&!strcmp(v.text,"HELLO WORLD")&&strstr(m.lastNotice,"HELLO WORLD")&&*v.play);
+    v.playUntil=0;uiRender(runtime);uiCapture("morse_translate");
+    // 设置: each change is saved; the next visit starts with them.
+    runtime.longKey(false,928);CHECK(v.tab==4);runtime.key(Key::Up,928);CHECK(v.wpm==morse::kWpm+1);
+    runtime.key(Key::Confirm,928);runtime.key(Key::Up,928);CHECK(v.tone==morse::kTone+1);
+    runtime.key(Key::Confirm,928);runtime.key(Key::Up,928);CHECK(v.level==morse::kFirstLevel+1);
+    uiRender(runtime);uiCapture("morse_settings");
+    CHECK(runtime.switchTo(App::Menu)==Result::Ok&&runtime.switchTo(App::Morse)==Result::Ok&&v.wpm==morse::kWpm+1&&v.tone==morse::kTone+1&&v.level==morse::kFirstLevel+1&&v.count==3);
+    // Voice: the page's names, 小智's control and query.
+    CHECK(spokenApp("打开摩斯电码")==App::Morse&&spokenApp("摩尔斯电码")==App::Morse&&spokenApp("open morse code")==App::Morse&&spokenApp("摩斯")==App::Morse);
+    char out[160];
+    CHECK(runtime.voiceControl("摩斯发报","",0,out,sizeof(out))==1&&v.tab==1&&strstr(out,"发报"));
+    CHECK(runtime.voiceControl("摩斯速度","",40,out,sizeof(out))==0&&v.wpm==morse::kWpm+1);
+    CHECK(runtime.voiceControl("摩斯速度","",20,out,sizeof(out))==1&&v.wpm==20);
+    CHECK(runtime.voiceQuery("摩斯",out,sizeof(out))&&strstr(out,"第 3 级")&&strstr(out,"20 WPM"));
+    defaults();CHECK(runtime.switchTo(App::Menu)==Result::Ok);
+    puts("CASE_PASS morse");
 }
 // 语音计算器: spoken sums, going on from the picked result, the list of this visit's sums, what it refuses.
 void calcTests(Runtime& runtime){
@@ -1489,9 +1534,9 @@ static MenuLayout sampleCustomMenu(){
 }
 static void menuLayoutTests(Runtime& runtime){
     auto layout=defaultMenuLayout();CHECK(layout.valid());CHECK(runtime.configureMenu(layout));
-    CHECK(runtime.menuView().count==48&&runtime.menuView().pages==6);
+    CHECK(runtime.menuView().count==49&&runtime.menuView().pages==6);
     for(auto app:kFunctions)if(menuCategory(app)==0)layout.show(app,false);
-    CHECK(runtime.configureMenu(layout));printf("MENU_HIDDEN pages=%u count=%u\n",runtime.menuView().pages,runtime.menuView().count);CHECK(runtime.menuView().pages==5&&runtime.menuView().count==40);
+    CHECK(runtime.configureMenu(layout));printf("MENU_HIDDEN pages=%u count=%u\n",runtime.menuView().pages,runtime.menuView().count);CHECK(runtime.menuView().pages==5&&runtime.menuView().count==41);
     runtime.switchTo(App::Menu);runtime.key(Key::Confirm,0);CHECK(runtime.active()!=App::Chat);
     // Unpaged grid: nine a screen in the user's order, no page names; long Down jumps to the next screen.
     layout=defaultMenuLayout();layout.mode=MenuLayout::Continuous;std::reverse(layout.order[1],layout.order[1]+layout.catalogCount);
@@ -1502,7 +1547,7 @@ static void menuLayoutTests(Runtime& runtime){
     for(unsigned i=0;i+1<kFunctions.size();++i){const auto before=runtime.menuPosition();runtime.key(Key::Down,0);CHECK(runtime.menuPosition()==(before+1)%kFunctions.size());CHECK(runtime.menuWindowStart()==runtime.menuPosition()/9*9);}
     CHECK(runtime.longKey(false,0));CHECK(runtime.menuPosition()==18);CHECK(runtime.longKey(true,0)&&runtime.longKey(true,0)&&runtime.longKey(true,0));CHECK(runtime.menuPosition()==45);
     // Compact list: the same order as the grid, seven rows that scroll with the selection.
-    layout.mode=MenuLayout::List;CHECK(runtime.configureMenu(layout));CHECK(runtime.menuView().pages==1&&runtime.menuView().count==48);
+    layout.mode=MenuLayout::List;CHECK(runtime.configureMenu(layout));CHECK(runtime.menuView().pages==1&&runtime.menuView().count==49);
     runtime.switchTo(App::Settings);runtime.switchTo(App::Menu);CHECK(runtime.menuPosition()==0&&runtime.menuWindowStart()==0);uiRender(runtime);uiCapture("menu_list_top");
     for(unsigned i=0;i<10;++i)runtime.key(Key::Down,0);
     CHECK(runtime.menuPosition()==10&&runtime.menuWindowStart()==4);uiRender(runtime);uiCapture("menu_list_scroll");
@@ -1850,7 +1895,7 @@ extern "C" void app_main() {
     domainTests(runtime);
     settingsTests(runtime);
     powerTests(runtime);
-    slidesTests(runtime);alertTests(runtime);statusTests(runtime);wheelTests(runtime);translateTests(runtime);guardTests(runtime);todoTests(runtime);ledgerTests(runtime);healthTests(runtime);trainTests(runtime);calcTests(runtime);scoreTests(runtime);feishuTests(runtime);walkieTests(runtime);voiceCommandTests(runtime);voiceAddTests(runtime);toolPagesTests(runtime);
+    slidesTests(runtime);alertTests(runtime);statusTests(runtime);wheelTests(runtime);translateTests(runtime);guardTests(runtime);todoTests(runtime);ledgerTests(runtime);healthTests(runtime);trainTests(runtime);calcTests(runtime);morseTests(runtime);scoreTests(runtime);feishuTests(runtime);walkieTests(runtime);voiceCommandTests(runtime);voiceAddTests(runtime);toolPagesTests(runtime);
     bleTests(runtime);
     identityUploadTests(runtime);
     failureTests(runtime);

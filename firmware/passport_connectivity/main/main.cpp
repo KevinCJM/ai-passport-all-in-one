@@ -832,8 +832,9 @@ int execute(const char* name) {
     if (previous==App::Translate&&!strcmp(name,"ap_on")) {runtime.wake(now);live.say();return 0;}
     // Long presses: the menu turns a page, the calendar steps a month, the sonar switches its filter,
     // the WiFi toolbox and the sound page change tab, the motion monitor turns its alarm on or off.
-    // 白噪音 sets the volume with them, 闹钟 the hour; 语音笔记 deletes the open note with a long Down; 状态牌 switches 常亮.
-    if ((previous==App::Menu||previous==App::Calendar||previous==App::Sonar||previous==App::Wifi||previous==App::Sound||previous==App::Motion||previous==App::Noise||previous==App::Alarm||previous==App::Memo||previous==App::Status||previous==App::Wheel||previous==App::Todo||previous==App::Ledger||previous==App::Calc||previous==App::Rate||previous==App::Countdown||previous==App::Walkie||previous==App::Score||previous==App::Book||previous==App::Health||previous==App::Train)&&(!strcmp(name,"ap_on")||!strcmp(name,"settings"))) {
+    // 白噪音 sets the volume with them, 闹钟 the hour; 语音笔记 deletes the open note with a long Down; 状态牌 switches 常亮;
+    // 摩斯电码 changes tab.
+    if ((previous==App::Menu||previous==App::Calendar||previous==App::Sonar||previous==App::Wifi||previous==App::Sound||previous==App::Motion||previous==App::Noise||previous==App::Alarm||previous==App::Memo||previous==App::Status||previous==App::Wheel||previous==App::Todo||previous==App::Ledger||previous==App::Calc||previous==App::Rate||previous==App::Countdown||previous==App::Walkie||previous==App::Score||previous==App::Book||previous==App::Health||previous==App::Train||previous==App::Morse)&&(!strcmp(name,"ap_on")||!strcmp(name,"settings"))) {
         runtime.longKey(!strcmp(name,"ap_on"),now);
 #ifdef PASSPORT_DEVICE
         if(previous==App::Noise&&!board::setVolume(runtime.model.volume)){runtime.model.volume=board::volume();return -10;}
@@ -1331,6 +1332,7 @@ extern "C" void app_main() {
         dirty|=tools::motionTick(runtime,staNetif,station);
         dirty|=tools::soundTick(runtime,uiPreparedFor(runtime.active())&&runtime.power(esp_timer_get_time()/1000000+2)==Power::Awake);
         dirty|=tools::noiseTick(runtime,live.nativeIdle());
+        dirty|=tools::morseTick(runtime,uiPreparedFor(runtime.active())&&runtime.power(esp_timer_get_time()/1000000+2)==Power::Awake,live.nativeIdle());
         // On the home page and the menu. The home page's own fetches (weather over TLS) come first: a queued one stops
         // the listening, and the native task starts only once the model's memory is back (tools::wakeHolding).
         // A model already listening stays through Home <-> Menu: the next page is not prepared for a moment, and

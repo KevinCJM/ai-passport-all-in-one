@@ -53,6 +53,7 @@ class LiveServices {
     int trainPickAsked_{-1}; // and the stop whose 检票口 was last asked for
     uint64_t trainAskedAt_{};  // when (monotonic seconds)
     char trainHeard_[160]{};  // 语音指令: a train said, for 高铁查询 once it opens
+    char morseHeard_[160]{};  // 语音指令: "用摩斯电码发 SOS", for 摩斯电码 once it opens
     uint8_t afterEnter_{};    // 小智 MCP: 2 lock the computer, 3 mark every AI reply read, once that page is entered
     struct{App page{App::Count};unsigned index{};char label[100]{};} dropAsk_;  // 小智 MCP: a delete awaiting a long Down
     bool itemLine(App page,unsigned n,char* out,size_t size);

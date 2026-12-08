@@ -45,6 +45,7 @@ extern const lv_font_t passport_ui_font, passport_status_font, passport_ui_font_
 #define ICON_FEISHU "\xEE\x80\x8D"
 #define ICON_HEART "\xEE\x80\x8E"
 #define ICON_TRAIN "\xEE\x80\x8F"
+#define ICON_MORSE "\xEE\x80\x90"
 namespace {
 // Status sign fallback: the 16 px UI font drawn three times larger, so any GB2312 text typed on the
 // computer still shows at sign size. Softer than the 48 px preset glyphs, but needs no extra flash.
@@ -116,7 +117,7 @@ constexpr int kCells = 9;  // menu: a 3 x 3 page of icons
 constexpr unsigned kDrawRows = 20;
 struct Badge { const char* symbol; uint32_t color; uint32_t ink{}; };  // ink: the icon on its tile (0: the page's dark)
 // Pages that draw their own title and body (no hero card, heading or notice line).
-constexpr bool ownPage(App app){return app==App::Book||app==App::Feishu||app==App::Quake||app==App::Quiz||app==App::Hacker||app==App::Wifi||app==App::Sound||app==App::Motion||app==App::Forecast||app==App::Noise||app==App::Alarm||app==App::Stock||app==App::Macro||app==App::Typhoon||app==App::Hot||app==App::Memo||app==App::Dictation||app==App::Wheel||app==App::Score||app==App::Translate||app==App::Guard||app==App::Todo||app==App::Ledger||app==App::Health||app==App::Calc||app==App::Voice||app==App::Walkie||app==App::Train;}
+constexpr bool ownPage(App app){return app==App::Book||app==App::Morse||app==App::Feishu||app==App::Quake||app==App::Quiz||app==App::Hacker||app==App::Wifi||app==App::Sound||app==App::Motion||app==App::Forecast||app==App::Noise||app==App::Alarm||app==App::Stock||app==App::Macro||app==App::Typhoon||app==App::Hot||app==App::Memo||app==App::Dictation||app==App::Wheel||app==App::Score||app==App::Translate||app==App::Guard||app==App::Todo||app==App::Ledger||app==App::Health||app==App::Calc||app==App::Voice||app==App::Walkie||app==App::Train;}
 // Once these pages show content, a refresh or the next item loads behind it instead of under the loading screen.
 bool keepsContent(App app,const Model& m){
     return (app==App::Podcast&&m.podcastCount)||(app==App::Daily&&*m.page.daily.en)||(app==App::Quiz&&m.quizCount)||(app==App::Quake&&m.quakeCount)||(app==App::Hacker&&m.storyCount)||(app==App::Forecast&&m.page.forecast.days)||(app==App::Stock&&m.stockCount)||app==App::Macro||(app==App::Typhoon&&m.page.typhoon.count)||(app==App::Hot&&m.hotCount)||app==App::Memo||app==App::Translate||app==App::Guard||(app==App::Feishu&&m.page.feishu.count)||app==App::Train;
@@ -130,6 +131,8 @@ unsigned trainTab(const Model& m){
     if(m.trainTrip==kTrainNone)return 5;
     return m.trainTrips>1?3:4;
 }
+// 摩斯电码's key hints: 0 听码 asking, 1 an answer on show, 2 发报, 3 码表, 4 翻译, 5 设置.
+unsigned morseTab(const Model& m){const auto& v=m.page.morse;return v.tab<=1&&v.phase?1:v.tab==0?0:v.tab+1u;}
 unsigned healthTab(const Model& m){
     if(m.listening())return 7;
     if(m.voiceBusy())return 8;
@@ -192,6 +195,7 @@ Badge appBadge(App app){
     case App::Health: return {ICON_HEART,0xf87171};
     case App::Train: return {ICON_TRAIN,0x38bdf8};
     case App::Calc: return {ICON_CALC,0xfbbf24};
+    case App::Morse: return {ICON_MORSE,0x60a5fa};
     case App::Voice: return {ICON_MIC,0x5fd3ff};
     case App::Walkie: return {LV_SYMBOL_CALL,0x4ade80};
     default: return {LV_SYMBOL_SETTINGS,0x9bbbd1};
@@ -304,7 +308,7 @@ void renderChrome(const Runtime& runtime){
     const bool alt=app==App::Codex?m.aiLevel>0:app==App::Dictation?m.aiDictation:app==App::Calendar?m.calendarView!=0:app==App::Quiz?m.quizShown:app==App::Podcast?m.podcastPlayer:app==App::Radio?m.radioList!=0:app==App::Stock?m.stockDetail:app==App::Macro?m.macroDetail:app==App::Hot?m.hotDetail:app==App::Forecast?m.forecastView==3&&m.page.forecast.warnings&&m.page.forecast.warnings!=0xff:app==App::Alarm?m.alarmRinging:app==App::Walkie?m.walkieAuto:app==App::Noise?m.noiseRow==std::size(kNoiseSounds):app==App::Stopwatch&&m.swRunning;
     const auto* hint=keyHint(app,m.settingsPage,m.focusRunning,*m.pairingCode,m.live&&m.livePhase==LivePhase::Loading,m.live&&m.livePhase==LivePhase::Error,alt,app==App::Wifi?m.wifiTab:app==App::Settings?(m.settingsPage==SettingsPage::City?dictationTab(m):m.settingsPage==SettingsPage::Idle?m.idleRow:m.wifiSetup?0u:m.wifiArmed?3u:m.wifiRow?2u:1u):
         app==App::Rate?voiceTab(m,m.rateArmed):app==App::Stock?voiceTab(m,m.stockArmed):app==App::Macro?0u:app==App::Countdown?voiceTab(m,m.countdownArmed):
-        app==App::Alarm?(m.alarmRinging&&m.timerRang?10u:m.listening()?3u:m.voiceBusy()?4u:m.alarmEdit&&m.timerPicked()?(m.timerEnd?7u:m.timerLeft?8u:6u):m.alarmEdit?5u:m.timerPicked()?9u:m.alarmArmed?2u:m.alarmIndex?1u:0u):app==App::Memo?memoTab(m):app==App::Wheel?(m.wheelArmed?3u:dictationTab(m)):app==App::Score?(m.scoreArmed?2u:(m.page.score.players()>2?3u:0u)+(m.page.score.fresh()?0u:1u)):app==App::Feishu?(m.feishuDetail?1u:m.page.feishu.count?0u:2u):app==App::Todo?(m.todoRinging?5u:m.listening()?3u:m.voiceBusy()?4u:m.todoArmed?2u:m.todoIndex?1u:0u):app==App::Ledger?(m.listening()?3u:m.voiceBusy()?4u:m.ledgerArmed?2u:m.ledgerIndex?1u:0u):app==App::Health?healthTab(m):app==App::Train?trainTab(m):app==App::Calc||app==App::Voice?(m.listening()?1u:m.voiceBusy()?2u:app==App::Voice&&m.voiceDropAsk?3u:0u):app==App::Walkie?(m.walkieTalk?1u:m.walkiePhase==2?2u:0u):app==App::Dictation||app==App::Status||app==App::Translate?dictationTab(m):app==App::Calendar?m.calendarView:app==App::Podcast?unsigned(m.podcastEpisodes):app==App::Radio?unsigned(m.radioList):m.soundView);
+        app==App::Alarm?(m.alarmRinging&&m.timerRang?10u:m.listening()?3u:m.voiceBusy()?4u:m.alarmEdit&&m.timerPicked()?(m.timerEnd?7u:m.timerLeft?8u:6u):m.alarmEdit?5u:m.timerPicked()?9u:m.alarmArmed?2u:m.alarmIndex?1u:0u):app==App::Memo?memoTab(m):app==App::Wheel?(m.wheelArmed?3u:dictationTab(m)):app==App::Score?(m.scoreArmed?2u:(m.page.score.players()>2?3u:0u)+(m.page.score.fresh()?0u:1u)):app==App::Feishu?(m.feishuDetail?1u:m.page.feishu.count?0u:2u):app==App::Todo?(m.todoRinging?5u:m.listening()?3u:m.voiceBusy()?4u:m.todoArmed?2u:m.todoIndex?1u:0u):app==App::Ledger?(m.listening()?3u:m.voiceBusy()?4u:m.ledgerArmed?2u:m.ledgerIndex?1u:0u):app==App::Health?healthTab(m):app==App::Train?trainTab(m):app==App::Morse?morseTab(m):app==App::Calc||app==App::Voice?(m.listening()?1u:m.voiceBusy()?2u:app==App::Voice&&m.voiceDropAsk?3u:0u):app==App::Walkie?(m.walkieTalk?1u:m.walkiePhase==2?2u:0u):app==App::Dictation||app==App::Status||app==App::Translate?dictationTab(m):app==App::Calendar?m.calendarView:app==App::Podcast?unsigned(m.podcastEpisodes):app==App::Radio?unsigned(m.radioList):m.soundView);
     if(app==App::Menu&&runtime.menuLayout().mode==MenuLayout::List)hint="上下：选择 | 长按上下：快移 | 确认：进入";
     char text[256];
     // 打开 Mac 程序: what the computer is doing takes the key hints' place for a few seconds, on any page.
@@ -2629,6 +2633,130 @@ void initCalc(lv_obj_t* screen){
     calcView=lv_obj_create(calcRoot);box(calcView,8,2,224,255,kBg);lv_obj_add_event_cb(calcView,drawCalc,LV_EVENT_DRAW_MAIN,nullptr);
 }
 void renderCalc(const Model& m){drawModel=&m;lv_obj_invalidate(calcView);}
+// 摩斯电码: the tab strip, then the tab (morse.hpp). Signs are drawn as shapes: a dot a circle u wide, a dash 3u long.
+lv_obj_t *morseRoot,*morseView;
+constexpr uint32_t kMorse=0x60a5fa,kRight=0x34d399,kWrong=0xff6b6b;
+int morseWidth(const char* signs,int u){int w=0;for(const char* c=signs;*c;++c)w+=(c==signs?0:u)+(*c=='.'?u:3*u);return w;}
+void morseSigns(Painter& p,const char* signs,int x,int y,int u,uint32_t color){
+    for(const char* c=signs;*c;++c){const int w=*c=='.'?u:3*u;p.rect(x,y,x+w-1,y+u-1,color,u/2);x+=w+u;}
+}
+void morseCentered(Painter& p,const char* signs,int y,int u,uint32_t color){morseSigns(p,signs,(224-morseWidth(signs,u))/2,y,u,color);}
+void drawMorse(lv_event_t* e){
+    const auto& m=*drawModel;const auto& v=m.page.morse;auto p=painter(e);
+    const uint32_t now=static_cast<uint32_t>(esp_timer_get_time()/1000);
+    char text[96];
+    for(unsigned i=0;i<morse::kTabCount;++i){
+        const int x1=int(i)*45,x2=x1+43;
+        if(i==v.tab)p.rect(x1,0,x2,23,kBorder,6);
+        // 翻译 and 设置 stay Chinese in the table (spoken words), so English names its tabs here.
+        static const char* const english[]{"Copy","Send","Chart","Text","Setup"};
+        p.text(uiLanguage==Language::English?english[i]:morse::kTabs[i],x1,3,x2,i==v.tab?kText:kMuted,LV_TEXT_ALIGN_CENTER);
+    }
+    // The line under the tabs: a notice (a level unlocked, what was said), else where the tab stands.
+    const auto status=[&](const char* line,uint32_t color){p.text(line,0,30,223,color,LV_TEXT_ALIGN_CENTER);};
+    if(*m.lastNotice)status(m.lastNotice,v.level&&strstr(m.lastNotice,"升到")?kRight:strstr(m.lastNotice,"摩斯电码：")?kMorse:kWarn);
+    if(v.tab<=1){
+        if(!*m.lastNotice){snprintf(text,sizeof(text),"第 %u 级 · 近期 %u/%u · %u WPM",v.level,v.recent(),std::min<unsigned>(v.answered,morse::kWindow),v.wpm);status(text,kMuted);}
+        p.rect(0,54,223,146,kPanel,10);
+        const uint32_t verdict=v.phase==1?kRight:kWrong;
+        if(v.tab==0){
+            if(!v.phase){
+                p.text(LV_SYMBOL_VOLUME_MAX,0,66,223,v.playing(now)?kMorse:kMuted,LV_TEXT_ALIGN_CENTER,&lv_font_montserrat_48);
+                p.text(v.playing(now)?"正在播放…":"选出听到的字符",0,120,223,kMuted,LV_TEXT_ALIGN_CENTER);
+            }else{
+                const char letter[2]{v.target,0};
+                p.text(letter,8,64,96,verdict,LV_TEXT_ALIGN_CENTER,&lv_font_montserrat_48);
+                morseSigns(p,morse::code(v.target),104,80,8,kText);
+                p.text(v.phase==1?"答对了":"不对，再听一遍",104,108,223,verdict);
+            }
+            // The choices, then 重听 (pick == count).
+            const int count=v.count,x0=(224-(count*50+(count-1)*8))/2;
+            for(int i=0;i<count;++i){
+                const int x=x0+i*58;const bool picked=!v.phase&&v.pick==i;const char letter[2]{v.options[i],0};
+                const uint32_t fill=v.phase&&v.options[i]==v.target?kRight:v.phase==2&&v.pick==i?kWrong:picked?kMorse:kPanel;
+                p.rect(x,156,x+49,206,fill,10);
+                p.text(letter,x,163,x+49,fill==kPanel?kText:kBg,LV_TEXT_ALIGN_CENTER,&lv_font_montserrat_24);
+                if(fill!=kPanel&&fill!=kMorse)p.text(v.options[i]==v.target?"对":"错",x,186,x+49,kBg,LV_TEXT_ALIGN_CENTER);
+            }
+            const bool again=!v.phase&&v.pick>=v.count;
+            p.rect(62,214,161,238,again?kMorse:kPanel,12);p.text("重听",62,217,161,again?kBg:kText,LV_TEXT_ALIGN_CENTER);
+        }else{
+            const char letter[2]{v.target,0};
+            p.text(letter,0,58,223,v.phase?verdict:kText,LV_TEXT_ALIGN_CENTER,&lv_font_montserrat_48);
+            if(v.hint||v.phase)morseCentered(p,morse::code(v.target),122,8,v.phase?verdict:kMuted);
+            else p.text(v.fresh?"新字符":"发出这个字符",0,120,223,kMuted,LV_TEXT_ALIGN_CENTER);
+            // What was keyed so far, large.
+            p.rect(0,156,223,200,kPanel,10);
+            if(*v.keyed)morseCentered(p,v.keyed,172,12,v.phase?verdict:kMorse);
+            else p.text("上键 · 点      下键 — 划",0,168,223,kMuted,LV_TEXT_ALIGN_CENTER);
+            if(v.phase==1)p.text("正确！",0,210,223,kRight,LV_TEXT_ALIGN_CENTER);
+            else if(v.phase==2&&v.sent){snprintf(text,sizeof(text),"不对：你发的是 %c",v.sent);p.text(text,0,210,223,kWrong,LV_TEXT_ALIGN_CENTER);}
+            else if(v.phase==2)p.text("不对：没有这个电码",0,210,223,kWrong,LV_TEXT_ALIGN_CENTER);
+            else p.text(v.hint?"照着上面的点划发":"停一下自动判定 · 确认看提示",0,210,223,0x5f7f94,LV_TEXT_ALIGN_CENTER);
+        }
+        if(v.total){snprintf(text,sizeof(text),"本次 %u/%u",v.right,v.total);p.text(text,0,238,223,0x5f7f94,LV_TEXT_ALIGN_CENTER);}
+        return;
+    }
+    if(v.tab==2){
+        constexpr unsigned n=std::size(morse::kSigns);
+        if(!*m.lastNotice){snprintf(text,sizeof(text),"%u / %u · 确认播放",v.chart%n+1,n);status(text,kMuted);}
+        const unsigned top=std::min<unsigned>(v.chart%n>=3?v.chart%n-3:0,n-7);
+        for(unsigned i=top;i<top+7;++i){
+            const int y=54+int(i-top)*29;const bool picked=i==v.chart%n;const char letter[2]{morse::kSigns[i].c,0};
+            p.rect(0,y,223,y+26,picked?kBorder:kPanel,6);
+            p.text(letter,8,y+1,48,picked?kMorse:kText,LV_TEXT_ALIGN_CENTER,&lv_font_montserrat_24);
+            morseSigns(p,morse::kSigns[i].code,62,y+10,6,picked?kMorse:kMuted);
+            const char* koch=strchr(morse::kKoch,morse::kSigns[i].c);
+            if(koch){snprintf(text,sizeof(text),"%u 级",unsigned(koch-morse::kKoch)+1);p.text(text,150,y+4,215,0x5f7f94,LV_TEXT_ALIGN_RIGHT);}
+        }
+        return;
+    }
+    if(v.tab==3){
+        const bool playing=v.playing(now);
+        if(!*m.lastNotice){
+            if(v.preset)snprintf(text,sizeof(text),"常用 %u/%u · %s",v.preset,unsigned(std::size(morse::kPresets)),playing?"播放中":"确认播放");
+            else snprintf(text,sizeof(text),"你说的 · %s",playing?"播放中":"确认播放");
+            status(text,playing?kMorse:kMuted);
+        }
+        p.rect(0,54,223,94,kPanel,10);
+        const lv_font_t* font=*lineEnd(v.text,204,&lv_font_montserrat_24)?&lv_font_montserrat_14:&lv_font_montserrat_24;
+        p.text(v.text,10,font==&lv_font_montserrat_24?62:66,213,kText,LV_TEXT_ALIGN_CENTER,font);
+        // Each letter over its code, wrapped; the letter playing lights up.
+        const int lit=morse::playingLetter(v,now);int x=0,y=102,letter=0;
+        for(const char* c=v.text;*c&&y<=212;++c){
+            if(*c==' '){x+=12;continue;}
+            const char* signs=morse::code(*c);if(!signs)continue;
+            const int w=std::max(morseWidth(signs,4),10);
+            if(x&&x+w>223){x=0;y+=36;if(y>212){p.text("…",200,y-36,223,kMuted);break;}}
+            const uint32_t color=letter==lit?kMorse:kText;const char one[2]{*c,0};
+            p.text(one,x,y,x+w,color,LV_TEXT_ALIGN_CENTER,&lv_font_montserrat_14);
+            morseSigns(p,signs,x+(w-morseWidth(signs,4))/2,y+20,4,letter==lit?kMorse:kMuted);
+            x+=w+10;++letter;
+        }
+        p.text("双击确认说「摩斯 HELLO」",0,238,223,0x5f7f94,LV_TEXT_ALIGN_CENTER);
+        return;
+    }
+    // 设置: three rows; the picked one is changed by Up/Down.
+    if(!*m.lastNotice)status("确认换一项 · 上下调整",kMuted);
+    struct Row{const char* name;char value[24];char note[48];};Row rows[3]{{"速度",{},{}},{"音调",{},{}},{"等级",{},{}}};
+    snprintf(rows[0].value,sizeof(rows[0].value),"%u WPM",v.wpm);snprintf(rows[0].note,sizeof(rows[0].note),"一点 %u 毫秒",morse::unitMs(v.wpm));
+    snprintf(rows[1].value,sizeof(rows[1].value),"%u Hz",morse::kTones[v.tone%std::size(morse::kTones)]);strcpy(rows[1].note,"调整时试听");
+    snprintf(rows[2].value,sizeof(rows[2].value),"%u/%u",v.level,morse::kLevels);snprintf(rows[2].note,sizeof(rows[2].note),"%.*s",std::min(int(v.level),20),morse::kKoch);
+    for(unsigned i=0;i<3;++i){
+        const int y=54+int(i)*62;const bool picked=i==v.setting;
+        p.rect(0,y,223,y+54,picked?kBorder:kPanel,10);
+        if(picked)p.rect(0,y,5,y+54,kMorse,3);
+        p.text(rows[i].name,14,y+8,100,picked?kText:kMuted);
+        p.text(rows[i].note,14,y+30,223,0x5f7f94);
+        p.text(rows[i].value,100,y+12,212,picked?kMorse:kText,LV_TEXT_ALIGN_RIGHT,&lv_font_montserrat_24);
+    }
+    p.text("长按上下：换页",0,238,223,0x5f7f94,LV_TEXT_ALIGN_CENTER);
+}
+void initMorse(lv_obj_t* screen){
+    morseRoot=lv_obj_create(screen);box(morseRoot,0,35,240,257,kBg);
+    morseView=lv_obj_create(morseRoot);box(morseView,8,2,224,255,kBg);lv_obj_add_event_cb(morseView,drawMorse,LV_EVENT_DRAW_MAIN,nullptr);
+}
+void renderMorse(const Model& m){drawModel=&m;lv_obj_invalidate(morseView);}
 // 语音指令: listening, then what was not understood with what can be said (the switched-off kinds left out).
 lv_obj_t *voiceRoot,*voiceView;
 void drawVoice(lv_event_t* e){
@@ -3274,6 +3402,7 @@ void uiInit() {
     else if(guiApp==App::Health)initHealth(screen);
     else if(guiApp==App::Train)initTrain(screen);
     else if(guiApp==App::Calc)initCalc(screen);
+    else if(guiApp==App::Morse)initMorse(screen);
     else if(guiApp==App::Voice)initVoice(screen);
     else if(guiApp==App::Walkie)initWalkie(screen);
     else if(guiApp==App::Dictation)initDictation(screen);
@@ -3451,6 +3580,7 @@ void uiRender(const Runtime& runtime) {
     } else if(app==App::Ledger){renderLedger(model);
     } else if(app==App::Health){renderHealth(model);
     } else if(app==App::Train){renderTrain(model);
+    } else if(app==App::Morse){renderMorse(model);
     } else if(app==App::Calc){renderCalc(model);
     } else if(app==App::Voice){renderVoice(model);
     } else if(app==App::Walkie){renderWalkie(model);
@@ -3583,7 +3713,7 @@ unsigned uiFlushPixels(){return flushPixels.load();}
 unsigned uiFlushMicros(){return flushMicros.load();}
 unsigned uiMemoryPeak(){return uiPeak.load();}
 // Whether the page itself moves; a footer too long for the bar only scrolls itself (uiAnimate).
-bool bodyAnimating(const Runtime& runtime) {return runtime.power(esp_timer_get_time()/1000000)==Power::Awake&&(runtime.active()==App::Alert||(runtime.active()==App::Torch&&esp_timer_get_time()/1000000-runtime.model.torchChanged<3)||(runtime.active()==App::Stopwatch&&runtime.model.swRunning)||(runtime.active()==App::News&&*runtime.model.liveLines[0])||runtime.active()==App::Sound||(runtime.active()==App::Memo&&(runtime.model.listening()||(runtime.model.memoSavedAt&&esp_timer_get_time()/1000000-runtime.model.memoSavedAt<5)))||((runtime.active()==App::Status||runtime.active()==App::Translate)&&runtime.model.listening())||(runtime.active()==App::Todo&&(runtime.model.listening()||runtime.model.todoRinging))||((runtime.active()==App::Ledger||runtime.active()==App::Health||runtime.active()==App::Calc||runtime.active()==App::Voice||runtime.active()==App::Alarm||runtime.active()==App::Countdown||speaksToo(runtime.active()))&&runtime.model.listening())||(runtime.active()==App::Wheel&&(runtime.model.listening()||(runtime.model.wheelSpunAt&&uint64_t(esp_timer_get_time())-runtime.model.wheelSpunAt<Model::kWheelSpin+500000)))||(runtime.active()==App::Dictation&&(runtime.model.listening()||(runtime.model.dictationAt&&esp_timer_get_time()/1000000-runtime.model.dictationAt<5)))||*runtime.model.pairingCode||(runtime.model.live&&runtime.model.livePhase==LivePhase::Loading&&runtime.active()!=App::Home&&runtime.active()!=App::Focus&&runtime.active()!=App::Menu&&runtime.active()!=App::Settings&&runtime.active()!=App::Words&&!keepsContent(runtime.active(),runtime.model)));}
+bool bodyAnimating(const Runtime& runtime) {return runtime.power(esp_timer_get_time()/1000000)==Power::Awake&&((runtime.active()==App::Morse&&(runtime.model.page.morse.tab==0||runtime.model.page.morse.tab==3)&&runtime.model.page.morse.playing(static_cast<uint32_t>(esp_timer_get_time()/1000)))||runtime.active()==App::Alert||(runtime.active()==App::Torch&&esp_timer_get_time()/1000000-runtime.model.torchChanged<3)||(runtime.active()==App::Stopwatch&&runtime.model.swRunning)||(runtime.active()==App::News&&*runtime.model.liveLines[0])||runtime.active()==App::Sound||(runtime.active()==App::Memo&&(runtime.model.listening()||(runtime.model.memoSavedAt&&esp_timer_get_time()/1000000-runtime.model.memoSavedAt<5)))||((runtime.active()==App::Status||runtime.active()==App::Translate)&&runtime.model.listening())||(runtime.active()==App::Todo&&(runtime.model.listening()||runtime.model.todoRinging))||((runtime.active()==App::Ledger||runtime.active()==App::Health||runtime.active()==App::Calc||runtime.active()==App::Voice||runtime.active()==App::Alarm||runtime.active()==App::Countdown||speaksToo(runtime.active()))&&runtime.model.listening())||(runtime.active()==App::Wheel&&(runtime.model.listening()||(runtime.model.wheelSpunAt&&uint64_t(esp_timer_get_time())-runtime.model.wheelSpunAt<Model::kWheelSpin+500000)))||(runtime.active()==App::Dictation&&(runtime.model.listening()||(runtime.model.dictationAt&&esp_timer_get_time()/1000000-runtime.model.dictationAt<5)))||*runtime.model.pairingCode||(runtime.model.live&&runtime.model.livePhase==LivePhase::Loading&&runtime.active()!=App::Home&&runtime.active()!=App::Focus&&runtime.active()!=App::Menu&&runtime.active()!=App::Settings&&runtime.active()!=App::Words&&!keepsContent(runtime.active(),runtime.model)));}
 bool uiAnimating(const Runtime& runtime) {return bodyAnimating(runtime)||(footerScrolling&&runtime.power(esp_timer_get_time()/1000000)==Power::Awake);}
 void uiCapture(const char* name) {
 #ifdef PASSPORT_DEVICE

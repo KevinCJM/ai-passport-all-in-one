@@ -67,6 +67,9 @@ inline const char* keyHint(App app,SettingsPage page,bool focusRunning,bool pair
         "上下：选择  |  确认：修改  |  长按下：删除","长按下：确认删除  |  其他键：取消","确认：结束并记录  |  长按确认：放弃","正在识别，请稍候",
         "上下：选择  |  确认：修改  |  长按确认：返回","确认：记一次  |  长按上：看记录  |  长按下：删除"};return hints[tab%11];}
     // 语音计算器 tab: 0 ready, 1 listening, 2 recognising.
+    // 摩斯电码 tab: 0 听码 asking, 1 an answer on show, 2 发报, 3 码表, 4 翻译, 5 设置.
+    if(app==App::Morse){static const char* const hints[]{"上下：选择  |  确认：作答  |  长按上下：换页","任意键：下一题","上：点  |  下：划  |  确认：判定 / 提示  |  长按上下：换页",
+        "上下：选字符  |  确认：播放  |  长按上下：换页","上下：换内容  |  确认：播放 / 停止  |  长按上下：换页","确认：换一项  |  上下：调整  |  长按上下：换页"};return hints[tab%6];}
     if(app==App::Calc){static const char* const hints[]{"确认：说算式  |  上下：翻看结果  |  长按确认：返回","确认：结束并计算  |  长按确认：放弃","正在识别，请稍候"};return hints[tab%3];}
     // 语音指令: tab 0 waiting, 1 listening, 2 recognising, 3 a delete 小智 asked for.
     if(app==App::Voice){static const char* const hints[]{"确认：再说一次  |  长按确认：返回","确认：说完了  |  长按确认：返回","正在识别，请稍候","长按下：确认删除  |  其他键：取消"};return error?"确认：重试  |  长按确认：返回":loading?"正在连接  |  长按确认：返回":hints[tab%4];}

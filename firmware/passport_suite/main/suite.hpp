@@ -11,6 +11,7 @@
 #include "typhoon.hpp"
 #include "alarm.hpp"
 #include "calc.hpp"
+#include "morse.hpp"
 #include "macro.hpp"
 #include "word_study.hpp"
 #include "lunar.hpp"
@@ -193,6 +194,7 @@ struct Model {
         TrainView train;    // 高铁查询
         // 语音计算器: the sums worked out on this visit, newest first (calcCount of them).
         std::array<calc::Row,8> calc;
+        morse::View morse;  // 摩斯电码 (its settings loaded from NVS on entry)
         // 中英翻译: what was said and its translation (toEnglish: Chinese was said), by engine 1 腾讯翻译君 / 2 MyMemory
         // (0: it failed); at is when it arrived (monotonic seconds).
         struct{char source[512],result[768];bool toEnglish;uint8_t engine;uint64_t at;} translation;
@@ -486,6 +488,8 @@ public:
     void trainFetched(const char* code, uint32_t date, uint8_t fromAt, uint8_t toAt, const char* gate);
     // 语音计算器: works out what the cloud heard, going on from the picked result (false: lastNotice says why).
     bool addCalc(const char* heard);
+    // 摩斯电码: a phrase said becomes 翻译's text and plays (false: nothing in it has a code, lastNotice says so).
+    bool addMorse(const char* heard);
     bool ledgerSynced();
     // 电子书: shows the page at the place read (step 0), the next (1) or the one before (-1); false when it is not on the
     // badge (page.book.gap says which way). bookSynced re-reads it after the computer changed the book (true: redraw).
