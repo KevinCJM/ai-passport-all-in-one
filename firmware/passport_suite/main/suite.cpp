@@ -2025,7 +2025,7 @@ void Runtime::key(Key key, uint64_t now) {
         if (m.podcastEpisodes) {
             if (m.podcastEpCount && key == Key::Up) { if (m.podcastEpIndex) --m.podcastEpIndex; else if (m.podcastEpFirst) m.podcastEpPage = m.podcastEpFirst / Model::kPodcastPage; }
             if (m.podcastEpCount && key == Key::Down) { if (m.podcastEpIndex + 1 < m.podcastEpCount) ++m.podcastEpIndex; else if (m.podcastEpFirst + m.podcastEpCount < m.podcastEpTotal) m.podcastEpPage = m.podcastEpFirst / Model::kPodcastPage + 2; }
-            if (m.podcastEpCount && key == Key::Confirm) { m.podcastEpPick = m.podcastEpTotal - m.podcastEpFirst - m.podcastEpIndex; m.podcastEpisodes = false; }
+            if (m.podcastEpCount && key == Key::Confirm) { m.podcastEpPick = m.podcastEpAsc ? m.podcastEpFirst + m.podcastEpIndex + 1 : m.podcastEpTotal - m.podcastEpFirst - m.podcastEpIndex; m.podcastEpisodes = false; }
         } else if (!m.podcastPlayer) {
             if (m.podcastCount && (key == Key::Up || key == Key::Down)) m.podcastIndex = (m.podcastIndex + (key == Key::Up ? m.podcastCount - 1 : 1)) % m.podcastCount;
             if (key == Key::Confirm && m.podcastCount) m.podcastPlayer = true;
@@ -2062,8 +2062,10 @@ void Runtime::walkieCall(uint64_t now) {
     model.walkieBack = back; model.walkieAuto = true;
 }
 void Runtime::podcastEpisodes(uint64_t now) {
-    if (active_ != App::Podcast || !model.podcastPlayer || model.podcastEpisodes) return;
+    if (active_ != App::Podcast || !model.podcastPlayer) return;
     tick(now); lastInput_ = now;
+    // Long Up again in 选期: 正序/倒序, from its first page.
+    if (model.podcastEpisodes) { model.podcastEpFlip = true; model.podcastEpCount = model.podcastEpIndex = 0; model.podcastEpPage = 1; return; }
     model.podcastEpisodes = true; model.podcastEpCount = model.podcastEpIndex = 0; model.podcastEpPage = model.podcastEpPick = 0;
 }
 void Runtime::radioStations(uint64_t now) {

@@ -859,6 +859,7 @@ void walkieStatus(char* output, size_t size) {
              walkieErrors.load(), walkieStack.load(), walkieHeap.load(), walkieLastError.load());
 }
 bool wakeHolding() { return wakeRunning; }
+bool codecHolding() { return wakeRunning || soundRunning || noiseRunning || walkieRunning; }
 void wakeStatus(char* output, size_t size) {
     // ..., then mic frames seen and the room level (frames fed to the model = chunks [5] * chunk [4] / 960).
     snprintf(output, size, "[%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u]", wakeState.load(), wakeError.load(), wakeHeap.load(), wakeLargest.load(),

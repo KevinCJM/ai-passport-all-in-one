@@ -77,7 +77,7 @@ void NativeServices::publish(const Job& job,const char* state,const char* phase,
     if(job.app==App::Podcast){auto* p=cJSON_AddObjectToObject(j.value,"podcast");
         if(podcastPlayer_){cJSON_AddNumberToObject(p,"pos",podcastPos_);cJSON_AddNumberToObject(p,"dur",podcastDur_);
             if(episodesCount_){auto* list=cJSON_AddArrayToObject(p,"eps");for(unsigned i=0;i<episodesCount_;++i){auto* o=cJSON_CreateObject();cJSON_AddStringToObject(o,"n",page_.podcasts[i].name);cJSON_AddStringToObject(o,"s",page_.podcasts[i].note);cJSON_AddItemToArray(list,o);}
-                cJSON_AddNumberToObject(p,"first",episodesFirst_);cJSON_AddNumberToObject(p,"total",episodesTotal_);cJSON_AddNumberToObject(p,"cur",episodesHeard_);}}
+                cJSON_AddNumberToObject(p,"first",episodesFirst_);cJSON_AddNumberToObject(p,"total",episodesTotal_);cJSON_AddNumberToObject(p,"cur",episodesHeard_);cJSON_AddBoolToObject(p,"asc",episodesAsc_);}}
         else{auto* list=cJSON_AddArrayToObject(p,"items");for(unsigned i=0;i<podcastCount_;++i){auto* o=cJSON_CreateObject();cJSON_AddStringToObject(o,"n",page_.podcasts[i].name);cJSON_AddStringToObject(o,"s",page_.podcasts[i].note);cJSON_AddItemToArray(list,o);}}}
     if(job.app==App::Chat){cJSON_AddNumberToObject(j.value,"speech_turn",speechTurn_);}
     // A phrase spoken on 汇率 or 自选股 sends only its own state: what the page shows came from the last fetch.
@@ -221,14 +221,15 @@ void voiceTimes(char* out,size_t size,bool log){snprintf(out,size,log?"{\"voice_
 void NativeServices::poll(){
     if(task_&&finished_.load()){vTaskDelete(task_);task_=nullptr;finished_=false;busy_=false;}
     // 语音唤醒 holds about 57 KB while it listens; main stops it first (LiveServices::nativeBusy), then this starts.
-    if(!task_&&pendingReady_&&!tools::wakeHolding()&&(uiPreparedFor(pending_.app)||(!strcmp(pending_.operation,"probe")&&uiPreparedFor(App::Home)))){current_=pending_;owner_=current_.generation;finished_=false;xQueueReset(actions_);
+    if(!task_&&pendingReady_&&!tools::codecHolding()&&(uiPreparedFor(pending_.app)||(!strcmp(pending_.operation,"probe")&&uiPreparedFor(App::Home)))){current_=pending_;owner_=current_.generation;finished_=false;xQueueReset(actions_);
         // Radio and Words stream plain HTTP (openStream refuses TLS) and measured 3.3 KiB peak; the HTTPS pages
         // measured 3.3-4.9 KiB (stock chart the most), so 10 KiB keeps double that.
         const unsigned stack=current_.app==App::Chat||transcribing()?32768:current_.app==App::Radio||current_.app==App::Podcast||current_.app==App::Words?8192:10240;
         if(xTaskCreate(run,"native_online",stack,this,3,&task_)!=pdPASS){
             task_=nullptr;
             // NimBLE's deleted task stack is reclaimed by the idle task.
-            if(esp_timer_get_time()-pendingSince_<500000){if(!memoryWaiting_){publish(current_,"正在释放连接资源","loading");memoryWaiting_=true;}}
+            // 3 s: BLE's host stack and a just-ended tool task's stack come back only once the idle task reclaims them.
+            if(esp_timer_get_time()-pendingSince_<3000000){if(!memoryWaiting_){publish(current_,"正在释放连接资源","loading");memoryWaiting_=true;}}
             else{pendingReady_=false;error_=ESP_ERR_NO_MEM;publish(current_,"内存不足","error");}
         }else{pendingReady_=false;busy_=true;memoryWaiting_=false;error_=0;if(current_.app==App::Chat||transcribing()){voiceFrom=pendingSince_;for(auto& v:voiceMs)v=-1;stamp(0);logVoice("开始",transcribing()?"语音":"聊天");}}
     }
@@ -1004,7 +1005,10 @@ void NativeServices::mcp(const cJSON* payload){
         snprintf(result,sizeof(result),R"("result":{"content":[{"type":"text","text":"%s"}],"isError":%s})",text,ok?"false":"true");
     }else copy(result,R"("error":{"code":-32601,"message":"Method not found"})");
     const bool list=!strcmp(method,"tools/list");
-    constexpr size_t kReply=sizeof(kMcpTools)+400;auto reply=std::unique_ptr<char[]>(new(std::nothrow)char[kReply]);if(!reply)return;
+    // Only tools/list needs the ~6 KB (it quotes kMcpTools); every other reply is under 1 KB. A reply that cannot be
+    // sent leaves 小智's model waiting for its tool: log it rather than drop it silently.
+    const size_t kReply=(list?sizeof(kMcpTools):strlen(result))+sizeof(session_)+128;auto reply=std::unique_ptr<char[]>(new(std::nothrow)char[kReply]);
+    if(!reply){logVoice("mcp","回复内存不足");return;}
     const int size=snprintf(reply.get(),kReply,R"({"session_id":"%s","type":"mcp","payload":{"jsonrpc":"2.0","id":%.0f,%s%s}})",session_,id,list?R"("result":)":result,list?kMcpTools:"");
     if(size>0&&size<int(kReply))esp_transport_ws_send_raw(ws_,static_cast<ws_transport_opcodes_t>(WS_TRANSPORT_OPCODES_TEXT|WS_TRANSPORT_OPCODES_FIN),reply.get(),size,250);
 }
@@ -1258,7 +1262,8 @@ void NativeServices::media(){
 // "list" shows the programs; "play:N" plays program N where it was left (else its newest episode);
 // "toggle" pauses and resumes from the byte reached (HTTP Range); "next"/"prev" step to the newer/older
 // episode, and a finished episode moves on to the newer one. 选期: "eps:N" pauses and lists page N of the
-// episodes (0 = the page of the one being heard), "pick:N" plays episode N (oldest = 0). The place is kept on pause, on leaving and
+// episodes (0 = the page of the one being heard), "pick:N" plays episode N (oldest = 0), "order" flips the program's 正序/倒序
+// (Spot::asc) and lists its first page. The place is kept on pause, on leaving and
 // once a minute, so switching the badge off loses at most a minute.
 void NativeServices::podcast(){
     static_assert(PodcastList::kMax==std::tuple_size_v<decltype(Model::PageData::podcasts)>);
@@ -1273,6 +1278,7 @@ void NativeServices::podcast(){
     int64_t shownAt=0,savedAt=0;char note[48]{};esp_http_client_handle_t client=nullptr;
     podcastPlayer_=playing_=false;
     const auto album=[&]{return list.items[program].album;};
+    const auto asc=[&](unsigned i){const auto* spot=podcastSpot(spots,list,list.items[i].album,false);return spot&&spot->asc;};
     const auto rows=[&]{
         podcastCount_=list.count;
         for(unsigned i=0;i<list.count;++i){
@@ -1280,7 +1286,7 @@ void NativeServices::podcast(){
             // 64 kbps: 8000 bytes a second.
             const auto* spot=podcastSpot(spots,list,list.items[i].album,false);
             if(spot&&spot->track)snprintf(row.note,sizeof(row.note),"听到第 %u 期 · %lu:%02lu",spot->episode+1,static_cast<unsigned long>(spot->offset/8000/60),static_cast<unsigned long>(spot->offset/8000%60));
-            else copy(row.note,"从最新一期开始");
+            else copy(row.note,asc(i)?"从第一期开始":"从最新一期开始");
         }
     };
     const auto show=[&](const char* status,const char* phase="ready"){
@@ -1306,7 +1312,7 @@ void NativeServices::podcast(){
         if(!fetched||!found.track||!found.total||(!*found.url&&!*found.backup))return false;
         found.index=index<0?found.total-1:std::min(index,found.total-1);ep=found;return true;
     };
-    // 选期: page `page` of the episodes, newest first, into page_.podcasts.
+    // 选期: page `page` of the episodes, newest first (正序: oldest first), into page_.podcasts.
     const auto episodes=[&](unsigned page){
         constexpr unsigned kPage=Model::kPodcastPage;static_assert(kPage<=PodcastList::kMax);
         static constexpr const char* keys[]{"trackId","title","duration","createdAt","totalCount"};
@@ -1322,12 +1328,12 @@ void NativeServices::podcast(){
         auto sink=std::unique_ptr<Sink>(new(std::nothrow)Sink{JsonScan(keys,std::size(keys),"\"list\":[",onField,nullptr),page_.podcasts,0,0,{},{},{}});
         if(!sink)return false;
         sink->scan=JsonScan(keys,std::size(keys),"\"list\":[",onField,sink.get());
-        char url[112];podcastPageUrl(url,sizeof(url),album(),page,kPage);
+        const bool up=asc(program);char url[112];podcastPageUrl(url,sizeof(url),album(),page,kPage,up);
         if(!fetch(url,nullptr,0,[](void* context,const char* data,size_t size){auto& s=*static_cast<Sink*>(context);if(!data){s.scan.reset();s.count=s.total=0;}else s.scan.feed(data,size);return true;},sink.get())||!sink->count||!sink->total)return false;
-        auto& s=*sink;episodesCount_=s.count;episodesFirst_=(page-1)*kPage;episodesTotal_=s.total;episodesHeard_=-1;
+        auto& s=*sink;episodesCount_=s.count;episodesFirst_=(page-1)*kPage;episodesTotal_=s.total;episodesHeard_=-1;episodesAsc_=up;
         for(unsigned i=0;i<s.count;++i){
             char day[8]{};if(s.created[i]){const time_t at=s.created[i];tm date{};localtime_r(&at,&date);strftime(day,sizeof(day),"%m-%d",&date);}
-            snprintf(s.rows[i].note,sizeof(s.rows[i].note),"第 %u 期 · %s · %lu:%02lu",s.total-episodesFirst_-i,day,static_cast<unsigned long>(s.duration[i]/60),static_cast<unsigned long>(s.duration[i]%60));
+            snprintf(s.rows[i].note,sizeof(s.rows[i].note),"第 %u 期 · %s · %lu:%02lu",up?episodesFirst_+i+1:s.total-episodesFirst_-i,day,static_cast<unsigned long>(s.duration[i]/60),static_cast<unsigned long>(s.duration[i]%60));
             if(ep.track&&s.track[i]==ep.track)episodesHeard_=i;
         }
         return true;
@@ -1354,13 +1360,18 @@ void NativeServices::podcast(){
             if(!strncmp(op,"eps:",4)){
                 if(playing_){close();save();}
                 episodesCount_=0;copy(note,"正在获取期数…");show(ep.track?"已暂停":"选择节目");
-                unsigned page=atoi(op+4);if(!page)page=ep.track?(ep.total-1u-ep.index)/Model::kPodcastPage+1:1;
+                unsigned page=atoi(op+4);if(!page)page=ep.track?(asc(program)?ep.index:ep.total-1u-ep.index)/Model::kPodcastPage+1:1;
                 if(episodes(page))note[0]=0;else if(!cancelled())copy(note,"期数获取失败，长按确认返回");
+                show(ep.track?"已暂停":"选择节目");
+            }else if(!strcmp(op,"order")){
+                if(auto* spot=podcastSpot(spots,list,album(),true)){spot->asc=!spot->asc;mediaSave("pod_spots",spots);}
+                episodesCount_=0;copy(note,"正在获取期数…");show(ep.track?"已暂停":"选择节目");
+                if(episodes(1))note[0]=0;else if(!cancelled())copy(note,"期数获取失败，长按确认返回");
                 show(ep.track?"已暂停":"选择节目");
             }else if(!strncmp(op,"pick:",5)){
                 const int want=atoi(op+5);note[0]=0;
                 // The episode being heard goes on from where it was.
-                if(ep.track&&want==ep.index&&!ep.paid){playing_=restart=true;retries=0;}else start(want,0);
+                if(ep.track&&want==ep.index&&!ep.paid){if(!playing_){playing_=restart=true;retries=0;}}else start(want,0);  // already playing it: a restart opened a second stream over the open one (its client leaked)
             }else if(!strncmp(op,"play:",5)){
                 if(ep.track){close();save();}
                 program=std::min<unsigned>(atoi(op+5),list.count-1);ep={};note[0]=0;
@@ -1369,7 +1380,7 @@ void NativeServices::podcast(){
                 if(spot&&spot->track){
                     start(spot->episode,0);
                     if(ep.track==spot->track&&playing_)offset=spot->offset>24000?spot->offset-24000:0;
-                }else start(-1,0);
+                }else start(asc(program)?0:-1,0);
             }else if(!strcmp(op,"list")){if(ep.track){close();save();}ep={};show("选择节目");}
             else if(!ep.track){
                 // A failed first fetch: Confirm (sent as "enter") tries again.
@@ -1408,9 +1419,10 @@ void NativeServices::podcast(){
         }
         else if(count==-ESP_ERR_HTTP_EAGAIN&&++stalls<4)continue;
         else if(total&&offset>=total){
-            // The end: on to the newer episode, or stop at the newest (its spot stays at the end).
+            // The end: on to the next episode in the program's order, or stop at the last (its spot stays at the end).
             vTaskDelay(pdMS_TO_TICKS(250));close();save();
-            if(ep.index+1<ep.total)start(ep.index+1,0);else{copy(note,"已播完最新一期");show("已播完");}
+            const bool up=asc(program);const int next=int(ep.index)+(up?1:-1);
+            if(next>=0&&next<ep.total)start(next,0);else{copy(note,up?"已播完最新一期":"已播完第一期");show("已播完");}
         }else{
             error_=count;socketError_=esp_http_client_get_errno(client);readFailHeap_=heap_caps_get_free_size(MALLOC_CAP_8BIT);close();
             // A dropped connection resumes from the byte reached.

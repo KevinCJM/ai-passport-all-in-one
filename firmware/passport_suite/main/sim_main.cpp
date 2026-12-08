@@ -919,6 +919,10 @@ void toolPagesTests(Runtime& runtime){
     runtime.key(Key::Up,507);CHECK(m.podcastEpPage==1&&m.podcastEpIndex==0);
     runtime.key(Key::Down,507);runtime.key(Key::Down,507);CHECK(m.podcastEpIndex==1&&m.podcastEpPage==3);
     runtime.key(Key::Confirm,507);CHECK(m.podcastEpPick==14&&!m.podcastEpisodes&&m.podcastPlayer);m.podcastEpPick=0;
+    // Long Up again in 选期 flips 正序/倒序; an oldest-first page counts the pick from its first row.
+    runtime.podcastEpisodes(507);runtime.podcastEpisodes(507);CHECK(m.podcastEpFlip&&m.podcastEpPage==1&&!m.podcastEpCount);m.podcastEpFlip=false;
+    m.podcastEpCount=2;m.podcastEpFirst=10;m.podcastEpTotal=25;m.podcastEpAsc=true;m.podcastEpIndex=1;
+    runtime.key(Key::Confirm,507);CHECK(m.podcastEpPick==12&&!m.podcastEpisodes);m.podcastEpPick=0;m.podcastEpAsc=false;
     runtime.podcastEpisodes(507);runtime.key(Key::Back,507);CHECK(!m.podcastEpisodes&&m.podcastPlayer);
     runtime.key(Key::Back,507);CHECK(runtime.active()==App::Podcast&&!m.podcastPlayer);
     runtime.key(Key::Back,507);CHECK(runtime.active()==App::Menu);

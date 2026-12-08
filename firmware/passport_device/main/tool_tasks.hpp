@@ -18,6 +18,9 @@ bool wakeTick(Runtime& runtime,bool listen);
 bool wakeListening();
 // True from the wake task's start until its memory is freed: NativeServices waits for that before starting.
 bool wakeHolding();
+// True while any tool task (语音唤醒, 声音, 白噪音/闹钟铃声, 对讲机) still owns the codec or its memory. Their stops wait
+// 0.5-1.5 s and then go on: a native task started meanwhile was handed their codec, which they then closed under it.
+bool codecHolding();
 // 对讲机: the receiver runs while the page is open or 后台接收对讲 is on (connected: WiFi is up); a new call heard on
 // another page opens the page. On the page a task plays what comes and sends while 说话 is on. codecFree: no native
 // task holds the codec. True when the page should redraw.

@@ -3313,13 +3313,14 @@ bool uiPrepare(App app){
         }
         poolBytes=uiPoolCapacity(app);
 #ifdef PASSPORT_LVGL_HEAP
-        // LVGL gets the page block back only once the codecs have returned all of it (ui_pool_buffer.hpp).
-        if(app!=App::Chat&&!passport_codec_arena(nullptr,0))return false;
+        // LVGL gets the page block back only once the codecs have returned all of it (ui_pool_buffer.hpp). The chat
+        // takes it back too: lending it again while the last chat's codecs still held part of it corrupted it.
+        if(!passport_codec_arena(nullptr,0))return false;
 #endif
         uiInit();
         if(!display)return false;
 #ifdef PASSPORT_LVGL_HEAP
-        if(app==App::Chat&&uiPool.data(kPagePool))passport_codec_arena(uiPool.data(kPagePool),kPagePool);
+        if(app==App::Chat&&uiPool.lendable()&&uiPool.data(kPagePool))passport_codec_arena(uiPool.data(kPagePool),kPagePool);
 #endif
     }
     bool created=false;

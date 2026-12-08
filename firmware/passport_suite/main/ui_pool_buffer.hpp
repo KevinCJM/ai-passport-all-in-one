@@ -22,12 +22,15 @@ public:
     ~UiPoolBuffer(){reset();if(page_)heap_caps_free(page_);}
     // Releases what can be given back while waiting for other resources; the page block is kept.
     void reset(){if(chat_)heap_caps_free(chat_);chat_=nullptr;}
+    // Without 12 KiB to spare the chat draws from the page block instead, which is then not lent (the codecs take
+    // the shared heap and may report 音频内存不足): a failed chat block used to leave the page waiting with no screen.
     bool prepare(size_t size){
-        if(size==kChatPool)return chat_||(chat_=allocate(size));
+        if(size==kChatPool){if(!chat_)chat_=allocate(size);return chat_||page_;}
         if(size!=kPagePool)return false;
         reset();
         return page_||(page_=allocate(size));
     }
-    void* data(size_t size)const{return size==kChatPool?chat_:size==kPagePool?page_:nullptr;}
+    void* data(size_t size)const{return size==kChatPool?(chat_?chat_:page_):size==kPagePool?page_:nullptr;}
+    bool lendable()const{return chat_;}  // the page block is free to lend: the chat draws from its own
 };
 }

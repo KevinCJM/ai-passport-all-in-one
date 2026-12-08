@@ -669,12 +669,13 @@ bool LiveServices::tick(uint64_t now) {
                 }
                 // 选期: a page of episodes; a new page starts on the episode being heard, else at the end it came from.
                 const auto first=static_cast<uint16_t>(number(p,"first",0));
-                if(m.podcastEpisodes&&cJSON_IsArray(field(p,"eps"))&&(!m.podcastEpCount||first!=m.podcastEpFirst)){
+                const bool asc=cJSON_IsTrue(field(p,"asc"));
+                if(m.podcastEpisodes&&cJSON_IsArray(field(p,"eps"))&&(!m.podcastEpCount||first!=m.podcastEpFirst||asc!=m.podcastEpAsc)){
                     const bool top=!m.podcastEpCount||first>m.podcastEpFirst;m.podcastEpCount=0;const cJSON* item;
                     cJSON_ArrayForEach(item,field(p,"eps")){if(m.podcastEpCount==Model::kPodcastPage)break;auto& r=m.page.podcasts[m.podcastEpCount++];copy(r.name,string(item,"n"));copy(r.note,string(item,"s"));}
                     const int heard=number(p,"cur",-1);
                     m.podcastEpIndex=heard>=0&&heard<m.podcastEpCount?heard:top||!m.podcastEpCount?0:m.podcastEpCount-1;
-                    m.podcastEpFirst=first;m.podcastEpTotal=static_cast<uint16_t>(number(p,"total",0));
+                    m.podcastEpFirst=first;m.podcastEpTotal=static_cast<uint16_t>(number(p,"total",0));m.podcastEpAsc=asc;
                     episodesAsked_=m.podcastEpPage=first/Model::kPodcastPage+1;
                 }
             }
@@ -958,6 +959,7 @@ bool LiveServices::tick(uint64_t now) {
         // 选期: the page wanted ("eps:0" = the one being heard), or the picked episode.
         else if(model.podcastEpPick){char operation[16];snprintf(operation,sizeof(operation),"pick:%u",model.podcastEpPick-1u);model.podcastEpPick=0;request(operation);dirty=true;}
         else if(!model.podcastEpisodes)episodesAsked_=-1;
+        else if(model.podcastEpFlip){model.podcastEpFlip=false;episodesAsked_=model.podcastEpPage;request("order");dirty=true;}
         else if(model.podcastEpPage!=episodesAsked_){episodesAsked_=model.podcastEpPage;char operation[16];snprintf(operation,sizeof(operation),"eps:%u",model.podcastEpPage);request(operation);dirty=true;}}
     // 选台: the station or region picked.
     if(active==App::Radio&&!pending_&&(model.radioPlay||model.radioArea)){char operation[16];

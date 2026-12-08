@@ -16,10 +16,12 @@ struct PodcastList{
 inline PodcastList defaultPodcasts(){
     return {PodcastList::kVersion,4,{{51076156,"声动早咖啡"},{5574153,"日谈公园"},{35417311,"BBC 随身英语"},{82749641,"TED 演讲精选"}}};
 }
-// Where each program was left: its episode (oldest = 0), that episode's track id, and the byte reached in its MP3.
+// Where each program was left: its episode (oldest = 0), that episode's track id, and the byte reached in its MP3;
+// asc: 正序 (start at the first episode, go on to newer ones, 选期 oldest first), else 倒序 (newest first, on to older ones).
+// asc sits in what was padding, so the saved size and version stay.
 struct PodcastSpots{
     static constexpr uint32_t kVersion=1;
-    struct Spot{uint32_t album,track,offset;uint16_t episode;};
+    struct Spot{uint32_t album,track,offset;uint16_t episode;uint8_t asc;};
     uint32_t version{kVersion};Spot spots[PodcastList::kMax]{};
 };
 // The program's spot; with create, a free one or one whose program has left the list (there is always one).
@@ -27,7 +29,7 @@ inline PodcastSpots::Spot* podcastSpot(PodcastSpots& s,const PodcastList& list,u
     for(auto& spot:s.spots)if(spot.album==album)return &spot;
     if(create)for(auto& spot:s.spots){
         bool listed=false;for(unsigned i=0;i<list.count;++i)listed|=list.items[i].album==spot.album;
-        if(!spot.album||!listed){spot={album,0,0,0};return &spot;}
+        if(!spot.album||!listed){spot={album,0,0,0,0};return &spot;}
     }
     return nullptr;
 }
@@ -35,9 +37,9 @@ inline PodcastSpots::Spot* podcastSpot(PodcastSpots& s,const PodcastList& list,u
 inline void podcastTrackUrl(char* out,size_t size,uint32_t album,int episode){
     snprintf(out,size,"http://mobile.ximalaya.com/mobile/others/ca/album/track/%lu/%s/%d/1",static_cast<unsigned long>(album),episode<0?"true":"false",episode<0?1:episode+1);
 }
-// 选期: page N (1-based) of `count` episodes, newest first.
-inline void podcastPageUrl(char* out,size_t size,uint32_t album,unsigned page,unsigned count){
-    snprintf(out,size,"http://mobile.ximalaya.com/mobile/others/ca/album/track/%lu/true/%u/%u",static_cast<unsigned long>(album),page,count);
+// 选期: page N (1-based) of `count` episodes, newest first (asc: oldest first).
+inline void podcastPageUrl(char* out,size_t size,uint32_t album,unsigned page,unsigned count,bool asc){
+    snprintf(out,size,"http://mobile.ximalaya.com/mobile/others/ca/album/track/%lu/%s/%u/%u",static_cast<unsigned long>(album),asc?"false":"true",page,count);
 }
 // Picks "key":value pairs out of a JSON stream without holding it, so a 15 KB reply needs no 15 KB buffer.
 // Each key in keys is reported at any depth once `after` has gone by: strings unescaped (cut at 191 bytes,

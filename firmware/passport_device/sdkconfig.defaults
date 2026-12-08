@@ -83,3 +83,6 @@ CONFIG_BT_CTRL_RUN_IN_FLASH_ONLY=y
 # Per-task CPU shares for /status?cpu (passport_cpu_report).
 CONFIG_FREERTOS_USE_TRACE_FACILITY=y
 CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
+# A closed connection waits 2 x MSL in TIME_WAIT; at 60 s its pcb (~200 B, heap) pinned the middle of the heap for
+# 2 minutes after each fetch (Home, 宏观雷达 makes up to 12), splitting the block the chat's 32 KB stack needs.
+CONFIG_LWIP_TCP_MSL=5000

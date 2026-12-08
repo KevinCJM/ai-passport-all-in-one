@@ -116,7 +116,7 @@ inline const char* keyHint(App app,SettingsPage page,bool focusRunning,bool pair
     if(app==App::Radio)return "上下：音量  |  长按上：选台  |  长按下：定时关闭  |  确认：播放/停止  |  长按确认：返回";
     // alt: a program is open in the player.
     // tab 1: 选期.
-    if(app==App::Podcast&&alt&&tab==1)return "上下：选择  |  确认：播放这期  |  长按确认：回播放器";
+    if(app==App::Podcast&&alt&&tab==1)return "上下：选择  |  确认：播放这期  |  长按上：正序/倒序  |  长按确认：回播放器";
     if(app==App::Podcast)return alt?"上下：音量  |  长按上：选期  |  长按下：定时关闭  |  确认：播放/暂停  |  长按确认：节目列表":"上下：选择  |  确认：收听  |  长按确认：返回";
     return "确认：刷新  |  长按确认：返回";
 }

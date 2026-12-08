@@ -13,7 +13,9 @@ bool BleCompanion::start(){
     if(!exchange_)exchange_=new(std::nothrow)BleExchange;
     return mutex_&&exchange_;
 }
-void BleCompanion::stop(){delete exchange_;exchange_=nullptr;connection_=0xffff;secure_=false;}
+// The 4.6 KB exchange is kept from the first start: BLE stops and starts on many page changes, and freeing it each time
+// re-placed it among the TLS and lwIP objects made meanwhile.
+void BleCompanion::stop(){if(exchange_)exchange_->reset();connection_=0xffff;secure_=false;}
 void BleCompanion::connected(uint16_t connection){
     xSemaphoreTake(mutex_,portMAX_DELAY);if(exchange_)exchange_->reset();connection_=connection;secure_=false;xSemaphoreGive(mutex_);
 }

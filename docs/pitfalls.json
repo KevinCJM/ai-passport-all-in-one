@@ -328,6 +328,57 @@
         "tests/test_passport_windows.py（pty 代替 COM 口）",
         "Mac 真机上强制 bridge=True 跑 Controller"
       ]
+    },
+    {
+      "id": "P08",
+      "title": "device_heap_largest_block_for_chat",
+      "severity": "high",
+      "confidence": "medium",
+      "risk_codes": [
+        "heap_fragmentation",
+        "codec_handover",
+        "silent_alloc_failure"
+      ],
+      "symptoms": [
+        "用一阵后提示「内存不足」，重启后正常；小智对话没反应",
+        "语音唤醒在主页↔菜单切换时反复建拆（~90 KB），蓝牙每次停启重分配，把聊天要的 32 KB 栈切碎",
+        "聊天启动时声音/白噪音/对讲还没交出 codec，随后它们 audioClose 把聊天的 codec 关掉",
+        "mcp() 回复每条申请 ~6 KB，失败时静默丢弃，小智一直等工具结果"
+      ],
+      "trigger_actions": [
+        "在聊天、语音指令、唤醒、蓝牙、对讲、页面切换路径上新增或调整堆分配、任务栈或 codec 使用"
+      ],
+      "related_paths": [
+        "firmware/passport_connectivity/main/main.cpp",
+        "firmware/passport_device/main/native_services.cpp",
+        "firmware/passport_device/main/tool_tasks.cpp",
+        "firmware/passport_device/main/ble_companion.cpp",
+        "firmware/passport_suite/main/ui_pool_buffer.hpp",
+        "firmware/passport_suite/main/ui.cpp",
+        "firmware/passport_device/sdkconfig.defaults"
+      ],
+      "affected_modules": [
+        "xiaozhi_identity"
+      ],
+      "blast_radius": [
+        "小智语音",
+        "语音指令",
+        "语音笔记",
+        "收音机/播客",
+        "蓝牙"
+      ],
+      "check_before_edit": [
+        "看最大连续块（heap_caps_get_largest_free_block），不只看总空闲",
+        "大块缓冲开机分配一次常驻，不要按页面反复申请释放",
+        "NativeServices::poll 启动任务前等 tools::codecHolding() 为假",
+        "唤醒已在听时主页↔菜单不停（tools::wakeListening()）",
+        "聊天 12 KB 池申请失败时退回页面块且不出借给 codec（UiPoolBuffer::lendable）；重新出借前先收回 arena",
+        "bleStop 超时置 bleDeinitPending，之后补做 nimble_port_deinit"
+      ],
+      "safe_observation_methods": [
+        "真机 /status?mem 的 free/largest/spilled_bytes，及 wake 数组的 wakeAfterLargest；多次进出主页/聊天后比较",
+        "bash scripts/build_passport_suite.sh 后 python3 scripts/test_passport_menu_sim.py（含 OOM/碎片恢复用例）"
+      ]
     }
   ]
 }

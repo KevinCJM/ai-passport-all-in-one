@@ -59,7 +59,7 @@ Runtime& runtime=startupObject<Runtime>();
 MenuService& menuService=startupObject<MenuService>();
 LiveServices live(runtime);
 SystemSettings settings;
-std::atomic<bool> station{}, ap{}, bt{}, linked{}, encrypted{}, hostStopped{}, notify{}, bleReady{};
+std::atomic<bool> station{}, ap{}, bt{}, linked{}, encrypted{}, hostStopped{}, notify{}, bleReady{}, bleDeinitPending{};
 ble_npl_event bleReadyEvent;
 std::atomic<int> advResult{-100}; // Last ble_gap_adv_start result; -100 = never advertised.
 // Pairing diagnostics; -1 = not seen since boot.
@@ -405,14 +405,17 @@ int gapEvent(ble_gap_event* event, void*) {
 }
 void onSync() {
     const int rc = ble_hs_util_ensure_addr(0);
-    if (rc || ble_hs_id_infer_auto(0,&addressType)) { puts("BLE_SYNC_FAILED"); advResult=-101; return; }
+    // A failed sync still marks the host ready to stop: bleStop refuses until then, so it held NimBLE until reboot.
+    if (rc || ble_hs_id_infer_auto(0,&addressType)) { puts("BLE_SYNC_FAILED"); advResult=-101; ble_npl_eventq_put(nimble_port_get_dflt_eventq(),&bleReadyEvent); return; }
     advertise();
     // Run the ACK after the entire host sync callback has returned.
     ble_npl_eventq_put(nimble_port_get_dflt_eventq(),&bleReadyEvent);
 }
 void hostTask(void*) { nimble_port_run(); hostStopped = true; nimble_port_freertos_deinit(); }
+int bleStop();
 int bleStart() {
     if (bt) return 0;
+    if (bleDeinitPending&&bleStop()) return -1;  // finish the last stop first
 #ifdef PASSPORT_DEVICE
     // USB replaces BLE for the computer functions, but only BLE can type on the PPT computer.
     if(board::usbConnected()&&runtime.active()!=App::Slides&&runtime.active()!=App::Sonar)return -4;
@@ -465,13 +468,18 @@ int bleStart() {
     return bleReady ? 0 : -5;
 }
 int bleStop() {
+    // A stop whose host task outlived its wait: deinit once the task is gone (bt is already false).
+    if (bleDeinitPending) { if (!hostStopped) return -1; bleDeinitPending=false; }
+    else {
     if (!bt) return 0;
     if (!bleReady) return -5; // Preserve an owner whose startup is unfinished.
     dictationBle.cancel(); bt=false; ble_gap_adv_stop();
     const int rc=nimble_port_stop(); if (rc) { bt=true; return rc; }
     if(wifiInitialized)wifiPowerSave();
     for (int i=0; i<100 && !hostStopped; ++i) vTaskDelay(pdMS_TO_TICKS(10));
-    if (!hostStopped) return -1;
+    // Returning here used to skip the deinit for good: NimBLE's pools stayed allocated until reboot.
+    if (!hostStopped) { bleDeinitPending=true; return -1; }
+    }
     // This NPL event belongs to the pool that deinit is about to destroy.
     // Release it first so a restart cannot alias an event allocated by NimBLE.
     ble_npl_event_deinit(&bleReadyEvent);
@@ -1244,6 +1252,7 @@ extern "C" void app_main() {
         // The home page keeps the computer link too (users leave the badge there), pausing it only while it fetches.
         if(((needsInternet(runtime.active())&&runtime.active()!=App::Home)||(runtime.active()==App::Home&&live.nativeOnline())||((speaksOnce(runtime.active())||speaksToo(runtime.active())||runtime.active()==App::Feishu)&&live.nativeBusy()))&&!live.macWaiting()&&bt&&!board::provisioning()&&bleCompanion.drained()){if(bleStop()==0)restoreBleAfterAudio=false;}
         if(bt&&!settings.bluetoothEnabled)bleStop();
+        if(bleDeinitPending)bleStop();  // a stop that timed out: deinit once its host task has ended
         static int64_t nextBleStart=0;
         // 打开 Mac 程序 brings Bluetooth up on any page until the computer has answered.
         const bool computerBle=(needsComputer(runtime.active())||runtime.active()==App::Home||(runtime.active()==App::Settings&&runtime.model.settingsPage==SettingsPage::Bluetooth)||live.macWaiting())&&!runtime.connected();
@@ -1324,7 +1333,9 @@ extern "C" void app_main() {
         dirty|=tools::noiseTick(runtime,live.nativeIdle());
         // On the home page and the menu. The home page's own fetches (weather over TLS) come first: a queued one stops
         // the listening, and the native task starts only once the model's memory is back (tools::wakeHolding).
-        dirty|=tools::wakeTick(runtime,runtime.model.wakeWord&&(runtime.active()==App::Home||runtime.active()==App::Menu)&&uiPreparedFor(runtime.active())&&!live.nativeBusy()&&!live.macWaiting());
+        // A model already listening stays through Home <-> Menu: the next page is not prepared for a moment, and
+        // stopping there freed and re-took ~90 KB (model, microphone, I2S) on every switch, splitting the heap the chat needs.
+        dirty|=tools::wakeTick(runtime,runtime.model.wakeWord&&(runtime.active()==App::Home||runtime.active()==App::Menu)&&(tools::wakeListening()||uiPreparedFor(runtime.active()))&&!live.nativeBusy()&&!live.macWaiting());
         // 对讲机: a call heard on any page (后台接收对讲) opens it; LiveServices then ends the page it interrupted.
         dirty|=tools::walkieTick(runtime,staNetif,station,live.nativeIdle()&&uiPreparedFor(runtime.active()));
 #endif

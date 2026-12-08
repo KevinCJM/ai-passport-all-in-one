@@ -111,8 +111,9 @@ struct Model {
     // 选期 (long Up in the player): pages of kPodcastPage episodes, newest first, in page.podcasts. Row 0 is the
     // podcastEpFirst-th newest of podcastEpTotal; podcastEpPage is the page wanted (1-based, 0 = the one being heard);
     // Confirm leaves podcastEpPick = the picked episode + 1, counted from the oldest, for LiveServices to play.
+    // podcastEpAsc: the page is oldest first (the program's 正序); long Up in 选期 sets podcastEpFlip to flip it.
     static constexpr unsigned kPodcastPage=10;
-    bool podcastEpisodes{};uint8_t podcastEpCount{},podcastEpIndex{};uint16_t podcastEpFirst{},podcastEpTotal{},podcastEpPage{},podcastEpPick{};
+    bool podcastEpisodes{},podcastEpAsc{},podcastEpFlip{};uint8_t podcastEpCount{},podcastEpIndex{};uint16_t podcastEpFirst{},podcastEpTotal{},podcastEpPage{},podcastEpPick{};
     WordDeck words; WordSession wordSession;
     // PPT page: the talk timer runs while the page is open; the device reports whether the key reached the computer.
     bool slidesPressed{},slidesFailed{},slidesReady{};uint64_t slidesStarted{};SlideKey slidesLast{};
