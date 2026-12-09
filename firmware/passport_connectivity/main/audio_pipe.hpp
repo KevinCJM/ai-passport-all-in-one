@@ -32,6 +32,7 @@ class AudioPipe {
     std::atomic<bool> stopping_{}, ready_{};
     void *encoder_{}, *decoder_{};
     uint32_t decoderRate_{};
+    bool aac_{};  // Radio decodes AAC (Qingting HLS) instead of MP3
     uint8_t *input_{}, *output_{};
     size_t pending_{},inputSize_{4096},outputSize_{6149};
 #ifdef PASSPORT_DEVICE
@@ -75,7 +76,7 @@ public:
     std::atomic<int> encoderResult{};
     std::atomic<unsigned> encoderFree{};
     unsigned encoderBitrate{24000};  // speech; 语音指令 uses less so its phrase fits while it connects (start resets it)
-    bool start(App app,uint32_t generation,bool native=false,uint32_t nativeRate=48000);
+    bool start(App app,uint32_t generation,bool native=false,uint32_t nativeRate=48000,bool aac=false);
 #ifdef PASSPORT_DEVICE
     void nativeOutput(NativeOutput callback,void* context){nativeOutput_=callback;nativeContext_=context;}
     bool nativeInput(uint8_t type,const uint8_t* data,size_t length);

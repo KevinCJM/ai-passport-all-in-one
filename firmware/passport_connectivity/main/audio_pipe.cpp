@@ -18,6 +18,7 @@
 #include "esp_opus_enc.h"
 #include "esp_opus_dec.h"
 #include "esp_mp3_dec.h"
+#include "esp_aac_dec.h"
 
 namespace passport {
 namespace {
@@ -41,7 +42,7 @@ size_t AudioPipe::memoryReserve()const {
     return kAudioReserve;
 #endif
 }
-bool AudioPipe::start(App app,uint32_t generation,bool native,uint32_t nativeRate) {
+bool AudioPipe::start(App app,uint32_t generation,bool native,uint32_t nativeRate,bool aac) {
     if(!stop()) return false;
     if(app!=App::Chat && app!=App::Dictation && app!=App::Radio) return true;
     if(!stopped_) stopped_=xSemaphoreCreateBinary();
@@ -76,7 +77,9 @@ bool AudioPipe::start(App app,uint32_t generation,bool native,uint32_t nativeRat
     if(uart_param_config(kPort,&config)!=ESP_OK || uart_driver_install(kPort,2048,2048,0,nullptr,0)!=ESP_OK) { stop(); return false; }
     uart_flush_input(kPort);
     #endif
-    if(app==App::Radio && esp_mp3_dec_open(nullptr,0,&decoder_)!=ESP_AUDIO_ERR_OK) { stop(); return false; }
+    // AAC without SBR (aac_plus off): Qingting's HE-AAC plays its 22-24 kHz core, above the 16 kHz speaker, for ~half the RAM.
+    aac_=app==App::Radio&&aac;
+    if(app==App::Radio && (aac_?esp_aac_dec_open(nullptr,0,&decoder_):esp_mp3_dec_open(nullptr,0,&decoder_))!=ESP_AUDIO_ERR_OK) { stop(); return false; }
     if(heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)<memoryReserve()) { stop(); return false; }
 #ifdef PASSPORT_DEVICE
     if(native_){ready_=true;return true;}
@@ -100,7 +103,7 @@ bool AudioPipe::stop() {
     }
     if(encoder_) { esp_opus_enc_close(encoder_); encoder_=nullptr; }
     if(decoder_) {
-        if(mode_==App::Radio) esp_mp3_dec_close(decoder_); else esp_opus_dec_close(decoder_);
+        if(mode_==App::Radio) (aac_?esp_aac_dec_close:esp_mp3_dec_close)(decoder_); else esp_opus_dec_close(decoder_);
         decoder_=nullptr; decoderRate_=0;
     }
     #ifdef PASSPORT_DEVICE
@@ -363,18 +366,18 @@ void AudioPipe::process(uint8_t type,size_t length) {
     }
     if(mode_==App::Radio && type==4) {
         esp_audio_dec_in_raw_t raw{}; raw.buffer=input_; raw.len=length;
-        for(unsigned frames=0; raw.len>=4 && frames<64 && !stopping_; ++frames) {
+        for(unsigned frames=0; raw.len>=7 && frames<64 && !stopping_; ++frames) {
             // Streams start mid-frame and reads split frames. Give the decoder only whole frames (plus the next
             // header): a partial one fails after it has used the bit reservoir, and the frames after it fail too.
-            const auto skip=mp3Sync(raw.buffer,raw.len);
+            const auto skip=(aac_?adtsSync:mp3Sync)(raw.buffer,raw.len);
             if(skip){raw.buffer+=skip;raw.len-=skip;continue;}
-            const auto size=mp3FrameSize(raw.buffer);
+            const auto size=(aac_?adtsFrameSize:mp3FrameSize)(raw.buffer);
             if(!size){++raw.buffer;--raw.len;continue;}
             if(size+4>raw.len) break;
             raw.consumed=0;
             esp_audio_dec_out_frame_t output{}; output.buffer=output_+5; output.len=outputSize_-5;
             esp_audio_dec_info_t info{};
-            const auto rc=esp_mp3_dec_decode(decoder_,&raw,&output,&info);decoderResult=rc;
+            const auto rc=(aac_?esp_aac_dec_decode:esp_mp3_dec_decode)(decoder_,&raw,&output,&info);decoderResult=rc;
             if(raw.consumed>raw.len) { ++errors; break; }
             if(output.decoded_size && rc==ESP_AUDIO_ERR_OK) {
                 store32(output_,info.sample_rate); output_[4]=info.channel; send(2,output_,output.decoded_size+5); ++decoded;

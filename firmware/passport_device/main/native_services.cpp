@@ -1147,42 +1147,95 @@ esp_http_client_handle_t NativeServices::openStream(const char* url,int timeoutM
         esp_http_client_close(connection);
     }esp_http_client_cleanup(connection);return nullptr;
 }
-// 收音机: the stream is read on its own small task into a ring of compressed audio (32 KiB is about 4 s of 64k
-// MP3), so a WiFi pause drains the ring instead of the speaker's 40 ms of DMA. Playback starts, and starts again
-// after running dry, only once the ring holds start() bytes. A live stream arrives at the rate it plays, so the
-// ring never fills past the level playback (re)started at: that level is the whole cushion for the next WiFi
-// pause. Qingting sends ~67 KB at connect (the first start fills at once) and then exactly 8 KB/s, so after a
-// dry ring 3/8 (1.5 s at most) ran dry again and again on a weak link; 3/4 waits up to 3 s once instead.
+// 收音机: the stream is read on its own small task into a ring of compressed audio (16 KiB is about 2 s of 64k
+// audio), so a WiFi pause drains the ring instead of the speaker's 40 ms of DMA. Playback starts, and starts again
+// after running dry, only once the ring holds start() bytes.
+// Qingting stations play its HLS (ls.qingting.fm, a real CDN, 7 s AAC segments fetched far faster than they play).
+// The MP3 relay lhttp*.qtfm.cn (one origin IP) fell to 1-4 KB/s per stream in 2026-12 with ~70% packet loss, below
+// the 8 KB/s a 64k stream plays at, so the radio only ever buffered. Other stations (url set) still stream MP3.
 struct StreamReader {
-    esp_http_client_handle_t client{};
+    esp_http_client_handle_t client{};uint32_t channel{};  // an open MP3 stream, or the Qingting channel to fetch
     StreamBufferHandle_t ring{};size_t size{};
     SemaphoreHandle_t done{};TaskHandle_t task{};
     std::atomic<bool> stop{},running{};std::atomic<int> result{};
     size_t start()const{return size*3/4;}
+    // Copies one response into the ring until it ends (0), fails, or stop. A read timeout (0.5 s) is a pause in a
+    // slow stream, not its end: give it 12 s.
+    int pump(esp_http_client_handle_t c){
+        uint8_t chunk[512];unsigned stalls=0;
+        while(!stop){
+            if(xStreamBufferSpacesAvailable(ring)<sizeof(chunk)){vTaskDelay(pdMS_TO_TICKS(20));continue;}
+            const int n=esp_http_client_read(c,reinterpret_cast<char*>(chunk),sizeof(chunk));
+            if(n>0){stalls=0;xStreamBufferSend(ring,chunk,n,0);continue;}
+            if(n==-ESP_ERR_HTTP_EAGAIN&&++stalls<24)continue;
+            return n;
+        }
+        return 0;
+    }
+    // ponytail: plain HTTP 200 only, no redirects; the CDN answers directly (checked 2026-12-09).
+    static esp_http_client_handle_t get(const char* url){
+        esp_http_client_config_t config{};config.url=url;config.timeout_ms=5000;config.buffer_size=1024;config.buffer_size_tx=1024;
+        config.addr_type=HTTP_ADDR_TYPE_INET;config.user_agent="AI-Passport/0.3";
+        auto c=esp_http_client_init(&config);if(!c)return nullptr;
+        if(esp_http_client_open(c,0)==ESP_OK&&esp_http_client_fetch_headers(c)>=0&&esp_http_client_get_status_code(c)==200){esp_http_client_set_timeout_ms(c,500);return c;}
+        esp_http_client_cleanup(c);return nullptr;
+    }
+    static void drop(esp_http_client_handle_t c){esp_http_client_close(c);esp_http_client_cleanup(c);}
+    // The live playlist lists ~8 segments, oldest first, each "//host/path.ts"; the same path ending .aac is the
+    // bare ADTS audio. Starts two segments behind live, then plays each new one once.
+    int hls(){
+        auto list=std::unique_ptr<char[]>(new(std::nothrow)char[1536]);if(!list)return -ESP_ERR_NO_MEM;
+        char url[192];uint64_t played=0;unsigned failures=0;
+        while(!stop){
+            if(failures>=4)return -ESP_FAIL;
+            snprintf(url,sizeof(url),"http://ls.qingting.fm/live/%lu/64k.m3u8",static_cast<unsigned long>(channel));
+            size_t used=0;
+            if(auto c=get(url)){int n;while(used+1<1536&&(n=esp_http_client_read(c,list.get()+used,1535-used))>0)used+=n;drop(c);}
+            list[used]=0;
+            const char* sequence=strstr(list.get(),"#EXT-X-MEDIA-SEQUENCE:");
+            if(!sequence){++failures;vTaskDelay(pdMS_TO_TICKS(1000));continue;}
+            uint64_t number=strtoull(sequence+22,nullptr,10);unsigned count=0;
+            for(const char* p=list.get();(p=strstr(p,"\n//"));++p)++count;
+            if(!played)played=number+count>2?number+count-3:0;
+            bool fresh=false;
+            for(char* line=list.get();*line&&!stop;){
+                char* end=strchr(line,'\n');if(end)*end=0;
+                if(line[0]=='/'&&line[1]=='/'){
+                    if(number>played){
+                        char* dot=strrchr(line,'.');
+                        if(dot&&!strncmp(dot,".ts",3))snprintf(url,sizeof(url),"http:%.*s.aac",int(dot-line),line);
+                        else snprintf(url,sizeof(url),"http:%s",line);
+                        auto c=get(url);const int n=c?pump(c):-ESP_FAIL;if(c)drop(c);
+                        if(n<0){++failures;break;}
+                        played=number;failures=0;fresh=true;
+                    }
+                    ++number;
+                }
+                if(!end)break;
+                line=end+1;
+            }
+            // Nothing new yet: a segment is ~7 s, so look again in 2 s.
+            for(unsigned i=0;!fresh&&i<20&&!stop;++i)vTaskDelay(pdMS_TO_TICKS(100));
+        }
+        return 0;
+    }
     static void run(void* argument){
         auto& r=*static_cast<StreamReader*>(argument);
-        uint8_t chunk[512];unsigned stalls=0;
-        while(!r.stop){
-            if(xStreamBufferSpacesAvailable(r.ring)<sizeof(chunk)){vTaskDelay(pdMS_TO_TICKS(20));continue;}
-            const int n=esp_http_client_read(r.client,reinterpret_cast<char*>(chunk),sizeof(chunk));
-            if(n>0){stalls=0;xStreamBufferSend(r.ring,chunk,n,0);continue;}
-            // A read timeout (0.5 s) is a pause in a slow stream, not its end: give it 12 s.
-            if(n==-ESP_ERR_HTTP_EAGAIN&&++stalls<24)continue;
-            r.result=n;break;
-        }
+        r.result=r.channel?r.hls():r.pump(r.client);
         r.running=false;xSemaphoreGive(r.done);vTaskDelete(nullptr);
     }
     // The ring is taken once per play and kept across stations; it leaves room for the decoder's own buffers.
-    bool begin(esp_http_client_handle_t c){
+    // 16 KiB, not 32: beside the AAC decoder a 32 KiB ring left ~8 KB free on the badge (low point 860 B).
+    bool begin(esp_http_client_handle_t c,uint32_t qingting=0){
         if(!done&&!(done=xSemaphoreCreateBinary()))return false;
         if(!ring){
             const size_t largest=heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
-            size=std::min<size_t>(32768,largest>22528?largest-16384:0)&~size_t(511);
+            size=std::min<size_t>(16384,largest>22528?largest-16384:0)&~size_t(511);
             if(size<6144||!(ring=xStreamBufferCreate(size,1)))return false;
         }
-        xStreamBufferReset(ring);client=c;stop=false;running=true;result=0;
-        esp_http_client_set_timeout_ms(client,500);
-        if(xTaskCreate(run,"radio_rx",4096,this,4,&task)!=pdPASS){running=false;return false;}
+        xStreamBufferReset(ring);client=c;channel=qingting;stop=false;running=true;result=0;
+        if(client)esp_http_client_set_timeout_ms(client,500);
+        if(xTaskCreate(run,"radio_rx",channel?5120:4096,this,4,&task)!=pdPASS){running=false;return false;}
         return true;
     }
     void end(){if(!task)return;stop=true;xSemaphoreTake(done,portMAX_DELAY);task=nullptr;}  // the task gives done once, as it ends
@@ -1229,15 +1282,15 @@ void NativeServices::media(){
         if(!playing)continue;
         if(restart){
             restart=false;streamed=0;
-            show("电台连接中","loading");char url[256];
-            radioUrl(station(index),url,sizeof(url));client=openStream(url);
-            // Qingting serves the same relay from a second host.
-            if(!client&&!station(index).url&&!cancelled()){radioUrl(station(index),url,sizeof(url),true);client=openStream(url);}
-            if(!client){playing=false;show("媒体连接失败","error");continue;}
-            if(!audio_.start(current_.app,current_.generation,true)||!reader.begin(client)){close();playing=false;show("播放内存不足","error");continue;}
+            show("电台连接中","loading");
+            // Qingting: the reader task fetches the HLS playlist and its AAC segments (StreamReader::hls).
+            const uint32_t qingting=station(index).url?0:station(index).qt;
+            if(!qingting)client=openStream(station(index).url);  // plain HTTP: TLS does not fit beside the decoder
+            if(!qingting&&!client){playing=false;show("媒体连接失败","error");continue;}
+            if(!audio_.start(current_.app,current_.generation,true,48000,qingting)||!reader.begin(client,qingting)){close();playing=false;show("播放内存不足","error");continue;}
             buffering=true;show("正在缓冲","loading");
         }
-        if(client){
+        if(reader.task){
             if(buffering){
                 if(reader.running&&xStreamBufferBytesAvailable(reader.ring)<reader.start()){vTaskDelay(pdMS_TO_TICKS(20));continue;}
                 buffering=false;show("正在播放");
@@ -1248,7 +1301,7 @@ void NativeServices::media(){
             else if(reader.running){buffering=true;++mediaUnderruns_;show("正在缓冲","loading");}
             else{
                 reader.end();const int failed=reader.result;
-                error_=failed;socketError_=esp_http_client_get_errno(client);{int tlsCode=0,tlsFlags=0;tlsResult_=esp_http_client_get_and_clear_last_tls_error(client,&tlsCode,&tlsFlags);tlsError_=tlsCode;tlsFlags_=tlsFlags;}readFailHeap_=heap_caps_get_free_size(MALLOC_CAP_8BIT);close();
+                error_=failed;if(client){socketError_=esp_http_client_get_errno(client);int tlsCode=0,tlsFlags=0;tlsResult_=esp_http_client_get_and_clear_last_tls_error(client,&tlsCode,&tlsFlags);tlsError_=tlsCode;tlsFlags_=tlsFlags;}readFailHeap_=heap_caps_get_free_size(MALLOC_CAP_8BIT);close();
                 // Live radio reconnects a few times before giving up.
                 if(retries<3){++retries;show("电台重新连接","loading");restart=retryPause(retries);}
                 else{playing=false;show(failed==0?"播放结束":"媒体连接断开",failed==0?"ready":"error");}

@@ -53,11 +53,6 @@ inline RadioPicks pickRegion(unsigned region){
 inline RadioTier radioTier(const RadioStation& s,const char* city,const char* province){
     return !s.region?RadioTier::National:!*province||strstr(s.name,city)?RadioTier::Local:RadioTier::Province;
 }
-// Plain HTTP for Qingting's public relays: a TLS session's buffers do not fit beside the MP3 decoder.
-inline void radioUrl(const RadioStation& s,char* out,size_t capacity,bool backup=false){
-    if(s.url)snprintf(out,capacity,"%s",s.url);
-    else snprintf(out,capacity,"http://%s/live/%u/64k.mp3",backup?"lhttp-hw.qtfm.cn":"lhttp.qtfm.cn",static_cast<unsigned>(s.qt));
-}
 // Bumped by the setup page so cached weather and media lists follow a new city at once.
 inline std::atomic<uint32_t> mediaPrefsRevision{0};
 

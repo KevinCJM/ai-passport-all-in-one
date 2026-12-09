@@ -379,6 +379,45 @@
         "真机 /status?mem 的 free/largest/spilled_bytes，及 wake 数组的 wakeAfterLargest；多次进出主页/聊天后比较",
         "bash scripts/build_passport_suite.sh 后 python3 scripts/test_passport_menu_sim.py（含 OOM/碎片恢复用例）"
       ]
+    },
+    {
+      "id": "P09",
+      "title": "qingting_live_relay_throttled",
+      "severity": "high",
+      "confidence": "high",
+      "risk_codes": [
+        "external_source_degraded",
+        "below_realtime_stream"
+      ],
+      "symptoms": [
+        "收音机一直「正在缓冲」，偶尔放几秒又缓冲",
+        "2026-12-09 实测 lhttp.qtfm.cn / lhttp-hw.qtfm.cn / lhttp.qingting.fm 同一源站 123.60.16.94，丢包 ~70%，64k MP3 每路只有 1-4 KB/s（播放需 8 KB/s）；同网络 qtfm 静态 CDN 1.7 MB/s"
+      ],
+      "trigger_actions": [
+        "修改收音机取流、电台 URL、解码器或环形缓冲"
+      ],
+      "related_paths": [
+        "firmware/passport_device/main/native_services.cpp",
+        "firmware/passport_connectivity/main/audio_pipe.cpp",
+        "firmware/passport_connectivity/main/mp3_frame.hpp",
+        "scripts/test_adts.cpp"
+      ],
+      "affected_modules": [
+        "xiaozhi_identity"
+      ],
+      "blast_radius": [
+        "收音机"
+      ],
+      "check_before_edit": [
+        "蜻蜓电台走 HLS：http://ls.qingting.fm/live/<id>/64k.m3u8，分片 //ls-hw-ot.qtfm.cn/...ts 改 .aac 即裸 ADTS（990 台里 979 台有）",
+        "分片是 HE-AAC，解码关 SBR（aac_plus 关）只解 22-24 kHz 核心，省内存；喇叭只有 16 kHz",
+        "先判断是源慢还是胸牌慢：Mac 上 curl --noproxy '*' 量真实字节率，并换算音频秒数/墙钟秒数",
+        "AAC 解码器比 MP3 多吃 ~25 KB：环形缓冲上限 16 KB（32 KB 时胸牌播放中只剩 ~8 KB、最低 860 B）；16 KB 实测播放中空闲 24-28 KB、最低 16 KB（胸牌2，2026-12-09，USB-PPP）"
+      ],
+      "safe_observation_methods": [
+        "c++ -std=c++20 -Ifirmware/passport_connectivity/main scripts/test_adts.cpp && ./a.out seg.aac",
+        "真机 /status 的 media_bytes、radio_underruns"
+      ]
     }
   ]
 }

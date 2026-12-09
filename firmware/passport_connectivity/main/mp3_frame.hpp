@@ -19,4 +19,14 @@ inline uint32_t mp3FrameSize(const uint8_t* h){
     const uint32_t sampleRate=hz[rate]>>(mpeg1?0:version==2?1:2);
     return (mpeg1?144U:72U)*kbps[!mpeg1][bitrate]*1000/sampleRate+(h[2]>>1&1);
 }
+// AAC in ADTS (Qingting's HLS segments): 12-bit sync and layer 0; the 13-bit length includes the 7-byte header.
+inline uint32_t adtsSync(const uint8_t* data,uint32_t length){
+    for(uint32_t i=0;i+1<length;++i)if(data[i]==0xff&&(data[i+1]&0xf6)==0xf0)return i;
+    return length&&data[length-1]==0xff?length-1:length;
+}
+inline uint32_t adtsFrameSize(const uint8_t* h){
+    if(h[0]!=0xff||(h[1]&0xf6)!=0xf0)return 0;
+    const uint32_t size=(h[3]&3U)<<11|h[4]<<3|h[5]>>5;
+    return size>7?size:0;
+}
 }
