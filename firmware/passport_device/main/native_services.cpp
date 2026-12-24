@@ -20,6 +20,7 @@
 #include "freertos/stream_buffer.h"
 #include "nvs_flash.h"
 #include "nvs.h"
+#include "mp3_frame.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -72,7 +73,8 @@ void NativeServices::publish(const Job& job,const char* state,const char* phase,
     if(*city_){cJSON_AddStringToObject(j.value,"city",city_);city_[0]=0;}
     if(select_>=0){cJSON_AddNumberToObject(j.value,"select",select_);select_=-1;}
     if(job.app==App::Radio){auto* m=cJSON_AddObjectToObject(j.value,"media");cJSON_AddNumberToObject(m,"index",mediaIndex_);cJSON_AddNumberToObject(m,"count",mediaCount_);
-        cJSON_AddNumberToObject(m,"region",mediaRegion_);cJSON_AddStringToObject(m,"home",mediaHome_);auto* ids=cJSON_AddArrayToObject(m,"ids");for(unsigned i=0;i<mediaCount_;++i)cJSON_AddItemToArray(ids,cJSON_CreateNumber(mediaIds_[i]));}
+        cJSON_AddNumberToObject(m,"region",mediaRegion_);cJSON_AddStringToObject(m,"home",mediaHome_);auto* ids=cJSON_AddArrayToObject(m,"ids");for(unsigned i=0;i<mediaCount_;++i)cJSON_AddItemToArray(ids,cJSON_CreateNumber(mediaIds_[i]));
+        cJSON_AddNumberToObject(m,"mine",mediaMine_);if(mediaNames_&&mediaRegion_==kMyRadioRegion){auto* names=cJSON_AddArrayToObject(m,"names");for(unsigned i=0;i<mediaMine_;++i)cJSON_AddItemToArray(names,cJSON_CreateString(mediaNames_[i]));}}
     if(job.app==App::Radio||job.app==App::Podcast)cJSON_AddBoolToObject(j.value,"playing",playing_);
     if(job.app==App::Podcast){auto* p=cJSON_AddObjectToObject(j.value,"podcast");
         if(podcastPlayer_){cJSON_AddNumberToObject(p,"pos",podcastPos_);cJSON_AddNumberToObject(p,"dur",podcastDur_);
@@ -169,7 +171,7 @@ void NativeServices::publish(const Job& job,const char* state,const char* phase,
     }
     // 百度热搜: rows [title cut to the list, heat, tag]; item i in full; at: when fetched.
     if(job.app==App::Hot&&!strcmp(phase,"ready")&&hot_){auto* o=cJSON_AddObjectToObject(j.value,"hot");auto* rows=cJSON_AddArrayToObject(o,"r");
-        for(unsigned i=0;i<hotCount_;++i){char title[40];copy(title,hot_[i].title);auto* r=cJSON_CreateArray();cJSON_AddItemToArray(r,cJSON_CreateString(title));
+        for(unsigned i=0;i<hotCount_;++i){char title[sizeof(Model::HotRow::title)];copy(title,hot_[i].title);auto* r=cJSON_CreateArray();cJSON_AddItemToArray(r,cJSON_CreateString(title));
             cJSON_AddItemToArray(r,cJSON_CreateNumber(hot_[i].score));cJSON_AddItemToArray(r,cJSON_CreateNumber(hot_[i].tag));cJSON_AddItemToArray(rows,r);}
         if(hotIndex_<hotCount_){cJSON_AddNumberToObject(o,"i",hotIndex_);cJSON_AddStringToObject(o,"t",hot_[hotIndex_].title);cJSON_AddStringToObject(o,"d",hot_[hotIndex_].desc);}
         cJSON_AddNumberToObject(o,"at",hotUpdated_);
@@ -1247,17 +1249,42 @@ void NativeServices::media(){
     if(!bytes){publish(current_,"内存不足","error");return;}
     StreamReader reader;
     MediaPrefs prefs{};mediaLoad("prefs",prefs);
+    // 我的电台 (NVS "mine", set on the phone page): the names stay on this stack for the list; an address is read when it plays.
+    char mineNames[kMyRadioMax][kMyRadioName]{};RadioStation mine[kMyRadioMax]{};
+    const auto loadMine=[&]{
+        auto list=std::unique_ptr<MyRadios>(new(std::nothrow)MyRadios{});mediaMine_=0;
+        if(list&&mediaLoad("mine",*list))for(unsigned i=0;i<list->count&&i<kMyRadioMax;++i){copy(mineNames[i],list->items[i].name);mine[i]={mineNames[i],0,0,""};mediaMine_=i+1;}
+    };
+    loadMine();mediaNames_=mineNames;
     // 选台 may pick another region than the city's (kept in NVS "radio").
-    RadioPrefs chosen{};if(!mediaLoad("radio",chosen)||chosen.region>std::size(kRadioRegions))chosen.region=0;
-    const auto pick=[&]{return chosen.region?pickRegion(chosen.region-1):pickRadios(prefs.city,prefs.province);};
+    RadioPrefs chosen{};if(!mediaLoad("radio",chosen)||chosen.region>kMyRadioRegion||(chosen.region==kMyRadioRegion&&!mediaMine_))chosen.region=0;
+    const auto pick=[&]{
+        if(chosen.region!=kMyRadioRegion)return chosen.region?pickRegion(chosen.region-1):pickRadios(prefs.city,prefs.province);
+        RadioPicks picks;picks.region=kMyRadioRegion;for(unsigned i=0;i<mediaMine_;++i)picks.index[picks.count++]=static_cast<uint16_t>(kMyRadioId+i);return picks;
+    };
     auto radios=pick();unsigned total=radios.count;
     const char* note="";  // the page shows how to pick a region here; no city is said in the area line
-    const auto station=[&](unsigned i)->const RadioStation&{return kRadioStations[radios.index[i]];};
+    const auto station=[&](unsigned i)->const RadioStation&{const uint16_t id=radios.index[i];return id>=kMyRadioId?mine[(id-kMyRadioId)%kMyRadioMax]:kRadioStations[id];};
+    // 我的电台: opens the address and checks it carries MP3 or AAC frames (format 1 or 2; the bytes read to tell are
+    // dropped, a moment of a live stream). A .pls/.m3u playlist is followed once to its first http:// address.
+    const auto openMine=[&](char* url,int& format)->esp_http_client_handle_t{
+        format=-1;auto head=std::unique_ptr<char[]>(new(std::nothrow)char[2049]);if(!head)return nullptr;
+        for(unsigned hop=0;hop<2;++hop){
+            format=-1;auto c=openStream(url);if(!c)return nullptr;
+            int used=0,n;while(used<2048&&(n=esp_http_client_read(c,head.get()+used,2048-used))>0)used+=n;
+            format=streamFormat(reinterpret_cast<const uint8_t*>(head.get()),used);if(format)return c;
+            esp_http_client_close(c);esp_http_client_cleanup(c);head[used]=0;
+            const char* at=strstr(head.get(),"http://");const size_t length=at?strcspn(at,"\r\n \t\"'<>"):0;
+            if(hop||!at||strstr(head.get(),"#EXT-X-")||length>=kMyRadioUrl)return nullptr;
+            memcpy(url,at,length);url[length]=0;
+        }
+        return nullptr;
+    };
     const auto show=[&](const char* state,const char* phase="ready"){
         static constexpr const char* tiers[]{"本地","省内","全国"};const auto& s=station(index);
         char meta[40]{},area[96]{},upcoming[96]{};
-        snprintf(meta,sizeof(meta),"%s%s",chosen.region?kRadioRegions[s.region]:tiers[static_cast<unsigned>(radioTier(s,prefs.city,prefs.province))],s.url?"":" · 64k");
-        if(chosen.region)snprintf(area,sizeof(area),"收听地区：%s",kRadioRegions[chosen.region-1]);
+        snprintf(meta,sizeof(meta),"%s%s",chosen.region==kMyRadioRegion?"我的电台":chosen.region?kRadioRegions[s.region]:tiers[static_cast<unsigned>(radioTier(s,prefs.city,prefs.province))],s.url?"":" · 64k");
+        if(chosen.region)snprintf(area,sizeof(area),"收听地区：%s",radioRegionName(chosen.region));
         else if(*prefs.city)snprintf(area,sizeof(area),"所在城市：%s",prefs.city);else copy(area,"全国电台 · 手机页可设城市");
         if(total>1)snprintf(upcoming,sizeof(upcoming),"下一个：%s",station((index+1)%total).name);
         const char* lines[]{meta,area,upcoming,note};
@@ -1274,7 +1301,7 @@ void NativeServices::media(){
             else if(!strcmp(action.operation,"next")||!strcmp(action.operation,"prev")){index=(index+(strcmp(action.operation,"next")?total-1:1))%total;restart=playing;close();if(!playing)show("已停止");}
             // 选台: "play:N" plays station N; "region:R" lists region R's stations (0 = the city's), stopped.
             else if(!strncmp(action.operation,"play:",5)&&unsigned(atoi(action.operation+5))<total){index=atoi(action.operation+5);playing=restart=true;close();}
-            else if(!strncmp(action.operation,"region:",7)&&unsigned(atoi(action.operation+7))<=std::size(kRadioRegions)){
+            else if(!strncmp(action.operation,"region:",7)&&unsigned(atoi(action.operation+7))<=kMyRadioRegion&&(loadMine(),atoi(action.operation+7)!=int(kMyRadioRegion)||mediaMine_)){
                 chosen.region=static_cast<uint8_t>(atoi(action.operation+7));mediaSave("radio",chosen);
                 radios=pick();total=radios.count;index=0;playing=false;close();show("已停止");}
             else show(playing?"正在播放":"已停止");
@@ -1284,10 +1311,16 @@ void NativeServices::media(){
             restart=false;streamed=0;
             show("电台连接中","loading");
             // Qingting: the reader task fetches the HLS playlist and its AAC segments (StreamReader::hls).
-            const uint32_t qingting=station(index).url?0:station(index).qt;
-            if(!qingting)client=openStream(station(index).url);  // plain HTTP: TLS does not fit beside the decoder
+            uint32_t qingting=station(index).url?0:station(index).qt;bool aac=qingting;
+            if(const unsigned slot=radios.index[index]-kMyRadioId;radios.index[index]>=kMyRadioId){
+                char url[kMyRadioUrl]{};{auto list=std::unique_ptr<MyRadios>(new(std::nothrow)MyRadios{});if(list&&mediaLoad("mine",*list)&&slot<list->count)copy(url,list->items[slot].url);}
+                int format=-1;qingting=qingtingChannel(url);aac=qingting;
+                if(!qingting&&*url){client=openMine(url,format);aac=format==2;}
+                if(!qingting&&!client){playing=false;show(format?"电台连接失败":"不是 MP3/AAC 直播流","error");continue;}
+            }
+            else if(!qingting)client=openStream(station(index).url);  // plain HTTP: TLS does not fit beside the decoder
             if(!qingting&&!client){playing=false;show("媒体连接失败","error");continue;}
-            if(!audio_.start(current_.app,current_.generation,true,48000,qingting)||!reader.begin(client,qingting)){close();playing=false;show("播放内存不足","error");continue;}
+            if(!audio_.start(current_.app,current_.generation,true,48000,aac)||!reader.begin(client,qingting)){close();playing=false;show("播放内存不足","error");continue;}
             buffering=true;show("正在缓冲","loading");
         }
         if(reader.task){
@@ -1309,7 +1342,7 @@ void NativeServices::media(){
         }
         stackFree_=uxTaskGetStackHighWaterMark(nullptr);
     }
-    close();
+    close();mediaNames_=nullptr;
 }
 // 播客: the program list, then one program's episodes, streamed like the radio (plain HTTP 64k MP3).
 // "list" shows the programs; "play:N" plays program N where it was left (else its newest episode);
@@ -1329,6 +1362,7 @@ void NativeServices::podcast(){
     if(!mediaLoad("pod_spots",spots))spots={};
     unsigned program=0,stalls=0,retries=0;uint32_t offset=0,total=0;size_t skip=0;bool fresh=false,restart=false;
     int64_t shownAt=0,savedAt=0;char note[48]{};esp_http_client_handle_t client=nullptr;
+    bool mirror=false;  // the CDN that answered last, kept for the next episode
     podcastPlayer_=playing_=false;
     const auto album=[&]{return list.items[program].album;};
     const auto asc=[&](unsigned i){const auto* spot=podcastSpot(spots,list,list.items[i].album,false);return spot&&spot->asc;};
@@ -1451,7 +1485,11 @@ void NativeServices::podcast(){
         if(restart){
             restart=false;stalls=0;
             show(offset?"继续播放中":"正在连接","loading");
-            client=openStream(*ep.url?ep.url:ep.backup,3000,offset);
+            {
+                const char* url=*ep.url?ep.url:ep.backup;char other[160];const bool two=podcastMirror(other,sizeof(other),url);
+                client=openStream(two&&mirror?other:url,3000,offset);
+                if(!client&&two&&!cancelled()){mirror=!mirror;client=openStream(mirror?other:url,3000,offset);}
+            }
             if(!client){close();show("连接失败，确认重试","error");continue;}
             // A server that ignores the range sends the whole file from its start.
             if(offset&&esp_http_client_get_status_code(client)==200)offset=0;
@@ -1478,8 +1516,8 @@ void NativeServices::podcast(){
             if(next>=0&&next<ep.total)start(next,0);else{copy(note,up?"已播完最新一期":"已播完第一期");show("已播完");}
         }else{
             error_=count;socketError_=esp_http_client_get_errno(client);readFailHeap_=heap_caps_get_free_size(MALLOC_CAP_8BIT);close();
-            // A dropped connection resumes from the byte reached.
-            if(retries<3){++retries;show("重新连接","loading");playing_=restart=retryPause(retries);}
+            // A dropped connection resumes from the byte reached; dropped again, from the other CDN.
+            if(retries<3){if(++retries>1)mirror=!mirror;show("重新连接","loading");playing_=restart=retryPause(retries);}
             else{save();show("连接断开，确认重试","error");}
         }
         stackFree_=uxTaskGetStackHighWaterMark(nullptr);

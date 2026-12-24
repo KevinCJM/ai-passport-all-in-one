@@ -201,9 +201,9 @@ struct SoundState {
     uint8_t bars[24]{}; int16_t db{}; uint16_t hz{}; uint8_t beat{}; bool failed{};
 };
 SoundState soundShared; StaticSemaphore_t soundLockStorage; SemaphoreHandle_t soundLock;
-std::atomic<bool> soundStop{}, soundRunning{};
+std::atomic<bool> soundStop{}, soundRunning{}; std::atomic<int64_t> soundRetryAt{};
 template<class F> void withSound(F f) { xSemaphoreTake(soundLock, portMAX_DELAY); f(soundShared); xSemaphoreGive(soundLock); }
-constexpr unsigned kRate = 16000, kFrame = 960, kFft = 512, kBands = 24, kClick = 640;
+constexpr unsigned kRate = 16000, kFrame = 960, kFft = 512, kBands = 24, kClick = 960;
 struct SoundBuffers {
     int16_t frame[kFrame], reference[kFrame];
     int16_t fft[2 * kFft], window[kFft], table[kFft], clicks[2][kClick];
@@ -240,14 +240,14 @@ void soundRun(void*) {
         }
         // A short decaying tone per beat: higher and louder on the first beat of the bar.
         for (unsigned n = 0; n < kClick; ++n) {
-            const float fade = expf(-float(n) / 110);
-            b->clicks[0][n] = static_cast<int16_t>(14000 * fade * sinf(2 * float(M_PI) * 1600 * n / kRate));
-            b->clicks[1][n] = static_cast<int16_t>(10000 * fade * sinf(2 * float(M_PI) * 1000 * n / kRate));
+            const float fade = expf(-float(n) / 240);
+            b->clicks[0][n] = static_cast<int16_t>(28000 * fade * sinf(2 * float(M_PI) * 1600 * n / kRate));
+            b->clicks[1][n] = static_cast<int16_t>(20000 * fade * sinf(2 * float(M_PI) * 1000 * n / kRate));
         }
     }
-    withSound([&](SoundState& s) { s.failed = !ready; });
-    unsigned position = 0, beat = 0, misses = 0; bool clicking = false; float shown = 0; uint8_t bars[kBands]{}; int smooth = 0;
-    while (ready && !soundStop) {
+    // A codec that stays silent for 2 s (nothing heard, or the speaker refusing) is given up: soundTick opens it afresh.
+    unsigned silent = 0, position = 0, beat = 0, misses = 0; bool clicking = false; float shown = 0; uint8_t bars[kBands]{}; int smooth = 0;
+    while (ready && !soundStop && silent < 200) {
         uint8_t view = 0; bool running = false; unsigned bpm = 100;
         withSound([&](SoundState& s) { view = s.view; running = s.running; bpm = std::clamp<unsigned>(s.bpm, 30, 240); });
         if (view == 2 && running) {
@@ -258,11 +258,13 @@ void soundRun(void*) {
                 if (position >= length) { position = 0; beat = (beat + 1) % 4; withSound([&](SoundState& s) { s.beat = beat; }); }
                 v = position < kClick ? b->clicks[beat ? 1 : 0][position] : 0; ++position;
             }
-            board::speaker(block, 160, kRate, 1);
+            if (board::speaker(block, 160, kRate, 1)) silent = 0;
+            else { ++silent; vTaskDelay(pdMS_TO_TICKS(10)); }
             continue;
         }
         if (clicking) { board::silence(); clicking = false; }
-        if (!board::microphone(b->frame, b->reference)) { vTaskDelay(pdMS_TO_TICKS(10)); continue; }
+        if (!board::microphone(b->frame, b->reference)) { ++silent; vTaskDelay(pdMS_TO_TICKS(10)); continue; }
+        silent = 0;
         int32_t total = 0; for (auto v : b->frame) total += v;
         const int mean = total / int(kFrame); uint64_t energy = 0;
         for (auto& v : b->frame) { v = static_cast<int16_t>(std::clamp(v - mean, -32768, 32767)); energy += int32_t(v) * v; }
@@ -282,6 +284,7 @@ void soundRun(void*) {
     if (clicking) board::silence();
     dsps_fft2r_deinit_sc16();
     if (ready) board::audioClose();
+    if (!soundStop) { withSound([](SoundState& s) { s.failed = true; }); soundRetryAt = esp_timer_get_time() + 2000000; }
     soundRunning = false;
 }
 
@@ -798,6 +801,11 @@ bool soundTick(Runtime& runtime, bool awake) {
     }
     if (soundRunning && soundStop) return false;
     if (!soundRunning) {
+        // audioOpen hands over a codec that is already open: 语音唤醒's from the menu, which it then closed under this
+        // page, leaving all three views dead without a word. It stops right after this tick; start on a later one.
+        if (codecHolding()) return false;
+        // The task gave up by itself: say so, and try again in a moment.
+        if (esp_timer_get_time() < soundRetryAt) { m.soundFailed = true; return false; }
         withSound([&](SoundState& s) { s = SoundState{}; });
         soundStop = false; soundRunning = true;
         if (xTaskCreate(taskMain<soundRun>, "sound", 4096, nullptr, 1, nullptr) != pdPASS) { soundRunning = false; m.soundFailed = true; return true; }
@@ -818,7 +826,7 @@ bool noiseTick(Runtime& runtime, bool codecFree) {
     static uint8_t chimes = m.healthChimes;
     if (m.healthChimes != chimes) {
         chimes = m.healthChimes;
-        const bool quiet = want == kQuiet && !noiseRunning && codecFree && !profile(active).audio && !(m.wakeWord && (active == App::Home || active == App::Menu));
+        const bool quiet = want == kQuiet && !codecHolding() && codecFree && !profile(active).audio && !(m.wakeWord && (active == App::Home || active == App::Menu));
         if (quiet) {
             chimeStart = noiseRunning = true;
             if (xTaskCreate(taskMain<noiseRun>, "noise", 3072, nullptr, 2, nullptr) != pdPASS) chimeStart = noiseRunning = false;
@@ -830,7 +838,7 @@ bool noiseTick(Runtime& runtime, bool codecFree) {
         if (noiseRunning && !chiming && active != App::Noise && active != App::Alarm && active != App::Todo) for (unsigned i = 0; i < 80 && noiseRunning; ++i) vTaskDelay(pdMS_TO_TICKS(10));
         return false;
     }
-    if (noiseRunning || !codecFree) return false;
+    if (codecHolding() || !codecFree) return false;  // its own task, or another's codec (see soundTick)
     noiseRunning = true;
     if (xTaskCreate(taskMain<noiseRun>, "noise", 3072, nullptr, 2, nullptr) != pdPASS) noiseRunning = false;
     return false;

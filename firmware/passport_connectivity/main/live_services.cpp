@@ -653,8 +653,9 @@ bool LiveServices::tick(uint64_t now) {
             if(active==App::Radio){
                 const auto* m=field(json,"media");const auto value=[&](const char* key,uint8_t limit){const auto v=number(m,key,0);return static_cast<uint8_t>(v>=0&&v<=limit?v:0);};
                 model.mediaCount=value("count",Model::kRadioIds);model.mediaIndex=value("index",model.mediaCount?model.mediaCount-1:0);
-                model.radioRegion=value("region",std::size(kRadioRegions));copy(model.radioHome,string(m,"home"));
-                unsigned n=0;const cJSON* id;cJSON_ArrayForEach(id,field(m,"ids"))if(n<model.mediaCount&&cJSON_IsNumber(id)&&id->valueint>=0&&unsigned(id->valueint)<std::size(kRadioStations))model.radioIds[n++]=static_cast<uint16_t>(id->valueint);
+                model.radioRegion=value("region",kMyRadioRegion);copy(model.radioHome,string(m,"home"));model.radioMine=value("mine",kMyRadioMax);
+                unsigned n=0;const cJSON* id;cJSON_ArrayForEach(id,field(m,"ids"))if(n<model.mediaCount&&cJSON_IsNumber(id)&&id->valueint>=0&&(unsigned(id->valueint)<std::size(kRadioStations)||unsigned(id->valueint-kMyRadioId)<kMyRadioMax))model.radioIds[n++]=static_cast<uint16_t>(id->valueint);
+                unsigned k=0;const cJSON* name;cJSON_ArrayForEach(name,field(m,"names"))if(k<kMyRadioMax&&cJSON_IsString(name))copy(model.radioNames[k++],name->valuestring);
                 if(n<model.mediaCount)model.mediaCount=static_cast<uint8_t>(n);
             }
             // 语音笔记 and 语音输入 (whose computer reports it): the recording screen times from the start of listening.
@@ -874,7 +875,7 @@ bool LiveServices::tick(uint64_t now) {
                 m.hotCount=0;
                 cJSON_ArrayForEach(row,field(o,"r"))if(m.hotCount<kHotRows){auto& r=h.rows[m.hotCount++];const char* title=cJSON_GetStringValue(cJSON_GetArrayItem(row,0));copy(r.title,title?title:"");
                     const auto* heat=cJSON_GetArrayItem(row,1);r.score=cJSON_IsNumber(heat)?std::clamp(heat->valuedouble,0.0,4e9):0;const auto* tag=cJSON_GetArrayItem(row,2);r.tag=cJSON_IsNumber(tag)?std::clamp(tag->valuedouble,0.0,255.0):0;}
-                const double i=number(o,"i",-1);h.detailFor=i>=0&&i<m.hotCount?uint8_t(i):255;copy(h.title,string(o,"t"));copy(h.desc,string(o,"d"));
+                const double i=number(o,"i",-1);h.detailFor=i>=0&&i<m.hotCount?uint8_t(i):255;copy(h.title,string(o,"t"));if(strcmp(h.desc,string(o,"d"))){copy(h.desc,string(o,"d"));m.hotScroll=0;}
                 m.hotUpdated=std::max(0.0,number(o,"at",0));
                 if(m.hotIndex>=m.hotCount){m.hotIndex=0;}if(!m.hotCount){m.hotDetail=false;}
             }

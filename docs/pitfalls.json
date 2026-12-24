@@ -343,7 +343,8 @@
         "用一阵后提示「内存不足」，重启后正常；小智对话没反应",
         "语音唤醒在主页↔菜单切换时反复建拆（~90 KB），蓝牙每次停启重分配，把聊天要的 32 KB 栈切碎",
         "聊天启动时声音/白噪音/对讲还没交出 codec，随后它们 audioClose 把聊天的 codec 关掉",
-        "mcp() 回复每条申请 ~6 KB，失败时静默丢弃，小智一直等工具结果"
+        "mcp() 回复每条申请 ~6 KB，失败时静默丢弃，小智一直等工具结果",
+        "声音页频谱/调音/节拍全都没反应也不报错：唤醒还没关 codec，声音任务就 audioOpen（已打开时直接返回 true），随后被唤醒的 audioClose 关掉"
       ],
       "trigger_actions": [
         "在聊天、语音指令、唤醒、蓝牙、对讲、页面切换路径上新增或调整堆分配、任务栈或 codec 使用"
@@ -365,7 +366,8 @@
         "语音指令",
         "语音笔记",
         "收音机/播客",
-        "蓝牙"
+        "蓝牙",
+        "声音页"
       ],
       "check_before_edit": [
         "看最大连续块（heap_caps_get_largest_free_block），不只看总空闲",
@@ -373,7 +375,8 @@
         "NativeServices::poll 启动任务前等 tools::codecHolding() 为假",
         "唤醒已在听时主页↔菜单不停（tools::wakeListening()）",
         "聊天 12 KB 池申请失败时退回页面块且不出借给 codec（UiPoolBuffer::lendable）；重新出借前先收回 arena",
-        "bleStop 超时置 bleDeinitPending，之后补做 nimble_port_deinit"
+        "bleStop 超时置 bleDeinitPending，之后补做 nimble_port_deinit",
+        "任何工具任务（声音/白噪音/摩斯/对讲/唤醒）启动前都要 tools::codecHolding() 为假；audioOpen 返回 true 不代表 codec 归自己"
       ],
       "safe_observation_methods": [
         "真机 /status?mem 的 free/largest/spilled_bytes，及 wake 数组的 wakeAfterLargest；多次进出主页/聊天后比较",
@@ -417,6 +420,88 @@
       "safe_observation_methods": [
         "c++ -std=c++20 -Ifirmware/passport_connectivity/main scripts/test_adts.cpp && ./a.out seg.aac",
         "真机 /status 的 media_bytes、radio_underruns"
+      ]
+    },
+    {
+      "id": "P10",
+      "title": "mac_ble_stale_bond_or_gatt_cache",
+      "severity": "high",
+      "confidence": "medium",
+      "risk_codes": [
+        "persisted_peer_state",
+        "cross_version_contract"
+      ],
+      "symptoms": [
+        "Mac 蓝牙连不上胸牌，只有在系统设置里「忽略此设备」再配对才好",
+        "助手读加密特征报 Encryption/Authentication is insufficient 或 Peer removed pairing information"
+      ],
+      "trigger_actions": [
+        "改 GATT 服务/特征（增删、顺序、flags）",
+        "改 NimBLE 配对/存储配置（MAX_BONDS、MAX_CCCDS、store 回调）",
+        "整包刷写（merged 镜像覆盖 0x620000 nvs，配对信息随之清空）"
+      ],
+      "related_paths": [
+        "firmware/passport_connectivity/main/main.cpp",
+        "firmware/passport_device/sdkconfig.defaults",
+        "scripts/passport_device.py",
+        "scripts/passport_assistant.py"
+      ],
+      "affected_modules": [
+        "computer_assistant"
+      ],
+      "blast_radius": [
+        "语音输入",
+        "AI 控制器",
+        "电脑助手蓝牙通道",
+        "PPT 翻页"
+      ],
+      "check_before_edit": [
+        "胸牌主动关蓝牙是设计（联网页、首页拉数据、播报、插 USB、睡眠），断开本身不是 bug；要忽略重连才是两边配对信息不一致",
+        "配对存在默认 nvs 分区（0x620000，NimBLE NVS persist）；只刷 app 不丢，整包刷写必丢",
+        "MAX_BONDS 满了 ble_store_util_status_rr 会删最早的配对；CCCD 表满也删最早的配对，所以 MAX_CCCDS 要跟着 MAX_BONDS 放大（现 8/48，STATIC_TO_DYNAMIC 只在蓝牙开着时占堆）",
+        "没开 GATT caching：固件换了 GATT 句柄，已配对的 Mac 用旧缓存；onSync 里 gattChangedAfterUpdate 按 ELF sha 变化发 Service Changed（NimBLE 为未连接的已配对设备持久化，重连加密后补发）",
+        "Service Changed 特征的句柄必须保持不变：ble_svc_gap_init/ble_svc_gatt_init 先注册，别把自定义服务插到它们前面"
+      ],
+      "safe_observation_methods": [
+        "真机 /status 的 ble_bonds、ble_enc_status、ble_repeat_pairings、ble_disconnect_reason",
+        "串口 BLE_GATT_CHANGED / BLE_SECURITY 行",
+        "python -m unittest tests.test_passport_windows（Mac 失效配对提示）"
+      ]
+    },
+    {
+      "id": "P11",
+      "title": "ximalaya_cdn_dead_first_address",
+      "severity": "high",
+      "confidence": "high",
+      "risk_codes": [
+        "external_source_degraded",
+        "single_address_dns"
+      ],
+      "symptoms": [
+        "播客列表正常，一播放就「连接失败」",
+        "2026-12-23 实测 aod.cos.tx.xmcdn.com 有两个地址，排第一的 49.79.240.149 接受连接后约 5 秒重置，.150 正常"
+      ],
+      "trigger_actions": [
+        "修改播客取流、音频地址或重连逻辑"
+      ],
+      "related_paths": [
+        "firmware/passport_device/main/native_services.cpp",
+        "firmware/passport_device/main/podcast_catalog.hpp"
+      ],
+      "affected_modules": [
+        "xiaozhi_identity"
+      ],
+      "blast_radius": [
+        "播客"
+      ],
+      "check_before_edit": [
+        "esp_tls 只试 DNS 返回的第一个地址；playUrl32 与 playUrl64 同一个主机，不算备用",
+        "备用源是 http://fdfs.xmcdn.com/<同一路径>（podcastMirror），内容逐字节相同、支持 Range，断点续播可以直接换源",
+        "curl 验证要带 UA AI-Passport/0.3，默认 UA 会被 403"
+      ],
+      "safe_observation_methods": [
+        "scripts/test_device_parsers.cpp（文件头有编译命令）",
+        "curl --noproxy '*' --resolve 逐个地址测"
       ]
     }
   ]

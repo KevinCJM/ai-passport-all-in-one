@@ -41,6 +41,16 @@ inline void podcastTrackUrl(char* out,size_t size,uint32_t album,int episode){
 inline void podcastPageUrl(char* out,size_t size,uint32_t album,unsigned page,unsigned count,bool asc){
     snprintf(out,size,"http://mobile.ximalaya.com/mobile/others/ca/album/track/%lu/%s/%u/%u",static_cast<unsigned long>(album),asc?"false":"true",page,count);
 }
+// The same MP3 on Ximalaya's other CDN: same path, same bytes, Range too. In 2026-12 aod.cos.tx.xmcdn.com listed first a
+// server that took the connection and reset it 5 s later, and esp_tls only ever tries the first address. playUrl32 is
+// on that host too, so it is no way out. False when there is no other place to ask.
+inline bool podcastMirror(char* out,size_t size,const char* url){
+    static constexpr char kHost[]="fdfs.xmcdn.com",kDomain[]=".xmcdn.com";
+    const char* host=strstr(url,"://");if(!host)return false;
+    host+=3;const char* path=strchr(host,'/');const size_t domain=sizeof(kDomain)-1;
+    if(!path||size_t(path-host)<=domain||strncmp(path-domain,kDomain,domain)||!strncmp(host,kHost,sizeof(kHost)-1))return false;
+    const int n=snprintf(out,size,"http://%s%s",kHost,path);return n>0&&size_t(n)<size;
+}
 // Picks "key":value pairs out of a JSON stream without holding it, so a 15 KB reply needs no 15 KB buffer.
 // Each key in keys is reported at any depth once `after` has gone by: strings unescaped (cut at 191 bytes,
 // on a character boundary), numbers and literals as written; object and array values are skipped.

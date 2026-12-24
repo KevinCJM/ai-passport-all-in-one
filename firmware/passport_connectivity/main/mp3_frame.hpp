@@ -29,4 +29,13 @@ inline uint32_t adtsFrameSize(const uint8_t* h){
     const uint32_t size=(h[3]&3U)<<11|h[4]<<3|h[5]>>5;
     return size>7?size:0;
 }
+// 我的电台: what the first bytes of a stream hold, by two frames in a row (one sync could be chance):
+// 1 = MP3, 2 = AAC (ADTS), 0 = neither (an HTML page, a playlist, another codec).
+inline int streamFormat(const uint8_t* data,uint32_t length){
+    for(uint32_t i=0;i+6<length;++i){
+        if(const uint32_t size=mp3FrameSize(data+i);size&&i+size+6<length&&mp3FrameSize(data+i+size))return 1;
+        if(const uint32_t size=adtsFrameSize(data+i);size&&i+size+6<length&&adtsFrameSize(data+i+size))return 2;
+    }
+    return 0;
+}
 }

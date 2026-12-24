@@ -26,6 +26,18 @@ inline bool passwordValid(const char* value){
     for(unsigned i=0;i<64;++i)if(hexDigit(value[i])>15)return false;
     return true;
 }
+// Why joining a WiFi failed, for the phone page: the driver's reason (wifi_err_reason_t; 0: none, the join ran out of
+// time), whether the router had let the badge in, and the signal the scan saw (0: not in the list).
+inline const char* joinProblem(int reason,bool associated,int rssi){
+    if(!reason&&associated)return "已连上 WiFi，但路由器没有分配 IP，请重启路由器后重试";
+    switch(reason){
+        case 2:case 15:case 202:case 204:return "密码错误或认证失败，请检查后重试";
+        case 201:return "未找到该网络，请确认是 2.4 GHz WiFi";
+        case 210:case 211:return "该网络的加密方式不支持，请在路由器改用 WPA2；开放网络密码请留空";
+        case 5:case 203:return "路由器拒绝了连接，请检查设备数量上限或黑白名单";
+    }
+    return rssi&&rssi<-78?"信号太弱，请把胸牌靠近路由器后重试":"连接超时，请检查信号或密码后重试";
+}
 // One bounded, uncompressed DNS question; no recursion or HTTPS interception.
 inline size_t dnsReply(const uint8_t* query,size_t length,uint8_t* out,size_t capacity){
     if(!query||length<17||length>512||(query[2]&0xf8)||query[4]||query[5]!=1||query[6]||query[7]||query[8]||query[9])return 0;

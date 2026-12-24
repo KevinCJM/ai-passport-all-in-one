@@ -44,6 +44,8 @@ void WifiPortal::init(httpd_handle_t server,esp_netif_t* ap){
     ESP_ERROR_CHECK(httpd_register_uri_handler(server,&upload));
     upload.uri="/podcasts";upload.handler=[](httpd_req_t* request){return static_cast<WifiPortal*>(request->user_ctx)->podcastSave(request);};
     ESP_ERROR_CHECK(httpd_register_uri_handler(server,&upload));
+    upload.uri="/myradios";upload.handler=[](httpd_req_t* request){return static_cast<WifiPortal*>(request->user_ctx)->myRadioSave(request);};
+    ESP_ERROR_CHECK(httpd_register_uri_handler(server,&upload));
     upload.uri="/stocks";upload.handler=[](httpd_req_t* request){return static_cast<WifiPortal*>(request->user_ctx)->stockSave(request);};
     ESP_ERROR_CHECK(httpd_register_uri_handler(server,&upload));
     upload.uri="/wheel";upload.handler=[](httpd_req_t* request){return static_cast<WifiPortal*>(request->user_ctx)->wheelSave(request);};
@@ -222,6 +224,35 @@ esp_err_t WifiPortal::podcastSave(httpd_req_t* request){
     if(!passport::mediaSave("podcasts",list))return reply(request,"500 Internal Server Error","{\"message\":\"保存失败，请重试\"}");
     return reply(request,"200 OK","{\"saved\":true}");
 }
+// 我的电台: name and address of each; the badge checks the address here and says why it cannot play one.
+esp_err_t WifiPortal::myRadioList(httpd_req_t* request){
+    auto list=std::unique_ptr<MyRadios>(new(std::nothrow)MyRadios{});if(!list)return ESP_FAIL;if(!mediaLoad("mine",*list))list->count=0;
+    auto* json=cJSON_CreateObject();auto* items=cJSON_AddArrayToObject(json,"items");
+    for(unsigned i=0;i<list->count&&i<kMyRadioMax;++i){auto* o=cJSON_CreateObject();cJSON_AddStringToObject(o,"n",list->items[i].name);cJSON_AddStringToObject(o,"url",list->items[i].url);cJSON_AddItemToArray(items,o);}
+    return sendJson(request,json);
+}
+esp_err_t WifiPortal::myRadioSave(httpd_req_t* request){
+    if(!access(request)||!sameOrigin(request))return reply(request,"403 Forbidden","{\"message\":\"请在设备上开启手机配置后重试\"}");
+    if(request->content_len<=0||request->content_len>3072)return reply(request,"400 Bad Request","{\"message\":\"设置内容过长\"}");
+    std::unique_ptr<char[]> raw(new(std::nothrow) char[request->content_len+1]);auto list=std::unique_ptr<MyRadios>(new(std::nothrow)MyRadios{});
+    if(!raw||!list)return reply(request,"500 Internal Server Error","{\"message\":\"设备内存不足，请稍后重试\"}");
+    int used=0;while(used<request->content_len){const int n=httpd_req_recv(request,raw.get()+used,request->content_len-used);if(n<=0)return ESP_FAIL;used+=n;}raw[used]=0;
+    auto* json=cJSON_Parse(raw.get());const auto* items=cJSON_GetObjectItemCaseSensitive(json,"items");
+    const char* problem=cJSON_IsArray(items)&&cJSON_GetArraySize(items)<=int(kMyRadioMax)?nullptr:"电台列表不正确，请刷新页面后重试";
+    const cJSON* item;
+    if(!problem)cJSON_ArrayForEach(item,items){
+        const char* name=cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(item,"n"));const char* url=cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(item,"url"));
+        if(!name||!*name||!url){problem="请填写电台名称和播放地址";break;}
+        if((problem=myRadioUrlProblem(url)))break;
+        auto& to=list->items[list->count++];strcpy(to.url,url);
+        size_t n=std::min(strlen(name),sizeof(to.name)-1);while(n&&(static_cast<unsigned char>(name[n])&0xc0)==0x80)--n;memcpy(to.name,name,n);
+    }
+    char message[160];if(problem)snprintf(message,sizeof(message),"{\"message\":\"%s\"}",problem);
+    cJSON_Delete(json);
+    if(problem)return reply(request,"400 Bad Request",message);
+    if(!passport::mediaSave("mine",*list))return reply(request,"500 Internal Server Error","{\"message\":\"保存失败，请重试\"}");
+    return reply(request,"200 OK","{\"saved\":true}");
+}
 esp_err_t WifiPortal::stockList(httpd_req_t* request){
     StockList list;if(!mediaLoad("stocks",list)||!list.count||list.count>StockList::kMax)list=defaultStocks();
     auto* json=cJSON_CreateObject();auto* items=cJSON_AddArrayToObject(json,"items");
@@ -377,6 +408,11 @@ esp_err_t WifiPortal::languageSave(httpd_req_t* request){
 void WifiPortal::phase(const char* phase,const char* message,const char* ssid,const char* ip){
     xSemaphoreTake(mutex_,portMAX_DELAY);snprintf(phase_,sizeof(phase_),"%s",phase);snprintf(message_,sizeof(message_),"%s",message);snprintf(target_,sizeof(target_),"%s",ssid);snprintf(ip_,sizeof(ip_),"%s",ip);xSemaphoreGive(mutex_);
 }
+int WifiPortal::rssi(const char* ssid){
+    uint8_t raw[33]{};char hex[65];memcpy(raw,ssid,strnlen(ssid,32));portal::encodeSsid(raw,hex);int found=0;
+    xSemaphoreTake(mutex_,portMAX_DELAY);for(unsigned i=0;i<count_;++i)if(!strcmp(networks_[i].hex,hex))found=networks_[i].rssi;xSemaphoreGive(mutex_);
+    return found;
+}
 void WifiPortal::begin(){enabled_=true;xSemaphoreTake(mutex_,portMAX_DELAY);scanned_=scanning_=false;scanError_=0;count_=0;xSemaphoreGive(mutex_);scanDone_=false;scanRequest_=true;dnsQueries_=0;phase("ready","请选择 WiFi");}
 void WifiPortal::end(){
     enabled_=false;scanRequest_=false;dnsStop_=true;
@@ -440,6 +476,7 @@ esp_err_t WifiPortal::get(httpd_req_t* request){
     if(!strcmp(request->uri,"/podcast/list"))return podcastList(request);
     if(!strncmp(request->uri,"/podcast/search?",16))return podcastSearch(request);
     if(!strcmp(request->uri,"/stock/list"))return stockList(request);
+    if(!strcmp(request->uri,"/myradio/list"))return myRadioList(request);
     if(!strncmp(request->uri,"/stock/search?",14))return stockSearch(request);
     if(!strncmp(request->uri,"/city/search?",13))return citySearch(request);
     if(!strcmp(request->uri,"/wheel/list"))return wheelList(request);

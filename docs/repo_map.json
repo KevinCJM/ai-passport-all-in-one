@@ -584,7 +584,8 @@
         "Mac语音输入"
       ],
       "pitfall_ids": [
-        "P06"
+        "P06",
+        "P11"
       ],
       "minimum_regression": [
         "python3 tests/test_passport_bluetooth_dictation.py -v",
@@ -695,7 +696,8 @@
         "Windows 助手"
       ],
       "pitfall_ids": [
-        "P07"
+        "P07",
+        "P10"
       ],
       "minimum_regression": [
         "python3 tests/test_passport_windows.py -v",

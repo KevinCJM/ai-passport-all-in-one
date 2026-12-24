@@ -51,7 +51,7 @@ inline const char* keyHint(App app,SettingsPage page,bool focusRunning,bool pair
     if(app==App::Forecast&&!error)return alt?"上下：切换  |  确认：原文":"上下：切换  |  确认：刷新";
     if(app==App::Typhoon&&!error)return "上下：切换台风  |  确认：刷新";
     // alt: an item's detail is open.
-    if(app==App::Hot&&!error)return alt?"上下：切换  |  确认：返回列表":"上下：选择  |  确认：详情";
+    if(app==App::Hot&&!error)return alt?"上下：翻看 / 切换  |  确认：返回列表":"上下：选择  |  确认：详情";
     // tab: 0 the 录音 row, 1 a note in the list, 2 an open note, 3 its delete asked, 4 listening, 5 recognising.
     // 待办提醒 tab: 0 the 录音 row, 1 a todo, 2 its delete asked, 3 listening, 4 recognising, 5 a reminder going off.
     if(app==App::Todo){static const char* const hints[]{"上下：选择  |  确认：说一条待办  |  长按上：清除已完成","上下：选择  |  确认：完成 / 取消  |  长按下：删除  |  长按上：清除已完成",

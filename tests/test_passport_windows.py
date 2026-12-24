@@ -104,6 +104,33 @@ class SerialTest(unittest.TestCase):
             finally:
                 radio.loop.call_soon_threadsafe(radio.loop.stop); radio.thread.join(2)
 
+    def test_mac_flags_a_bond_the_badge_lost_until_a_link_works(self):
+        import passport_device
+
+        class Client:
+            error = None
+            def __init__(self, device, services=None, disconnected_callback=None, **options): self.is_connected = False
+            async def connect(self): self.is_connected = True
+            async def read_gatt_char(self, uuid):
+                if Client.error: raise Client.error
+            async def disconnect(self): self.is_connected = False
+
+        with patch.dict(sys.modules, {'bleak': SimpleNamespace(BleakClient=Client, BleakScanner=None)}), patch.object(passport_device.sys, 'platform', 'darwin'):
+            radio = passport_device.Radio('4C:11:AE:31:B9:FF')
+            try:
+                Client.error = OSError('Failed to read characteristic 12: Error Domain=CBATTErrorDomain Code=15 "Encryption is insufficient."')
+                radio.device = object()
+                with self.assertRaises(OSError): radio.rpc('connect')
+                self.assertTrue(radio.stale_bond)
+                Client.error = None; radio.device = object(); radio.rpc('connect')
+                self.assertFalse(radio.stale_bond)
+                radio.client.is_connected = False
+                Client.error = TimeoutError(); radio.device = object()  # an ordinary failure is not a stale bond
+                with self.assertRaises(TimeoutError): radio.rpc('connect')
+                self.assertFalse(radio.stale_bond)
+            finally:
+                radio.loop.call_soon_threadsafe(radio.loop.stop); radio.thread.join(2)
+
     def test_gateway_command(self):
         from passport_computer_link import start_gateway
         with patch('passport_computer_link.subprocess.Popen') as popen:

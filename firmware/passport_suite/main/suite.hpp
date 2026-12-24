@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstring>
 #include "settings.hpp"
+#include "my_radio.hpp"
 #include "apps.hpp"
 #include "weather.hpp"
 #include "typhoon.hpp"
@@ -101,8 +102,11 @@ struct Model {
     // radioRow is the row picked. The device sends its stations (kRadioStations ids), radioRegion (0 = the city's own,
     // else kRadioRegions index + 1) and the city. Confirm leaves radioPlay (station + 1) or radioArea (region + 1)
     // for LiveServices to ask for.
+    // 我的电台 is the region after the built-in ones (kMyRadioRegion): radioMine stations, ids kMyRadioId + slot, whose
+    // names the device sends while it is the region listed.
     static constexpr unsigned kRadioIds=24;
-    uint8_t radioList{},radioRow{},radioRegion{},radioPlay{},radioArea{};uint16_t radioIds[kRadioIds]{};char radioHome[24]{};
+    uint8_t radioList{},radioRow{},radioRegion{},radioPlay{},radioArea{},radioMine{};uint16_t radioIds[kRadioIds]{};char radioHome[24]{};
+    char radioNames[kMyRadioMax][kMyRadioName]{};
     bool mediaPlaying{};  // the radio or a podcast is playing: the screen goes off, but no deep sleep
     // 收音机/播客 定时关闭: minutes chosen (0 = none) and when playback stops (monotonic seconds, 0 = not set).
     uint8_t mediaTimer{};uint64_t mediaUntil{};
@@ -145,7 +149,7 @@ struct Model {
     // 自选股: one quote; tag is the market (SH, SZ, BJ, HK, US); values are NAN when not traded.
     struct StockRow{char name[28];char code[10];char tag[4];uint8_t decimals;float price,change,pct,open,high,low,prev,amount;};
     // 百度热搜: a title cut to the list's width, its heat and Baidu's tag (kHotPinned: pinned on top).
-    struct HotRow{char title[40];uint32_t score;uint8_t tag;};
+    struct HotRow{char title[32];uint32_t score;uint8_t tag;};  // the list has room for 8 characters
     // 语音笔记: a note's time and the start of its text, for the list.
     struct MemoRow{uint32_t at;uint16_t chars;char head[62];};
     static constexpr unsigned kMemoRows=4,kMemoLines=10;  // notes in the list, lines of an open note
@@ -181,7 +185,7 @@ struct Model {
         MacroView macro;
         TyphoonView typhoon;
         // title and desc: item detailFor in full (255: none yet).
-        struct{std::array<HotRow,kHotRows> rows;char title[72],desc[240];uint8_t detailFor;} hot;
+        struct{std::array<HotRow,kHotRows> rows;char title[72],desc[kHotDesc];uint8_t detailFor;} hot;
         // rows: the notes from memoTop on show (a line of each); note: the one memoDetail opens.
         struct{std::array<MemoRow,kMemoRows> rows;MemoNote note;} memo;
         WheelBoard wheel;
@@ -248,7 +252,8 @@ struct Model {
     // 台风路径: page.typhoon, this season's typhoons; Up/Down pick typhoonIndex, whose track LiveServices fetches.
     uint8_t typhoonIndex{};
     // 百度热搜: page.hot; Up/Down move hotIndex, Confirm opens or closes its detail. hotUpdated is the fetch's epoch.
-    uint8_t hotCount{},hotIndex{};bool hotDetail{};uint32_t hotUpdated{};
+    uint8_t hotCount{},hotIndex{},hotScroll{};bool hotDetail{};uint32_t hotUpdated{};
+    static constexpr unsigned kHotLines=7,kHotMoreLines=10;  // summary lines under the title, and once scrolled
     // 语音笔记: memoCount notes in MemoStore, newest first. memoIndex 0 is the 录音 row, n the note n-1; Confirm
     // records (LiveServices) or opens the note, scrolled memoScroll lines. memoArmed: a long Down asked to delete it.
     // memoSavedAt: when the last note was saved.
@@ -376,6 +381,7 @@ struct Model {
 // needs more raises this budget on purpose, not by accident.
 static_assert(sizeof(Model) <= 10 * 1024);
 static_assert(sizeof(HealthBook) <= 1360, "健康记录 must fit the page block other pages already need (0.5.37: 1360 B)");
+static_assert(sizeof(Model::PageData::hot) <= 1360, "the hot list must fit the same page block");
 static_assert(sizeof(TrainView) <= 1360, "高铁查询 must fit the same page block");
 
 class Worker {

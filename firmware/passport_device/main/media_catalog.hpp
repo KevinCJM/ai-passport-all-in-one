@@ -7,7 +7,7 @@
 #include <ctime>
 #include <cstring>
 #include <iterator>
-#include "../../passport_suite/main/radio_stations.hpp"
+#include "../../passport_suite/main/my_radio.hpp"
 #include "../../passport_suite/main/city_location.hpp"
 #ifdef ESP_PLATFORM
 #include "nvs.h"

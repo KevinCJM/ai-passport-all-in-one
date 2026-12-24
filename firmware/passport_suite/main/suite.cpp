@@ -1581,7 +1581,7 @@ Result Runtime::switchTo(App target, bool failAlloc, bool failStart) {
         reloadMemo();
     }
     if (target == App::Feishu) { auto& m = model; m.page.feishu.count = 0; m.feishuIndex = 0; m.feishuDetail = m.feishuSaying = false; }
-    if (target == App::Hot) { auto& m = model; m.hotCount = m.hotIndex = 0; m.hotDetail = false; m.hotUpdated = 0; m.page.hot.detailFor = 255; }
+    if (target == App::Hot) { auto& m = model; m.hotCount = m.hotIndex = m.hotScroll = 0; m.hotDetail = false; m.hotUpdated = 0; m.page.hot.detailFor = 255; }
     if (target == App::Quiz) { model.quizCount = 0; model.quizSerial = 0; model.quizShown = model.quizWant = false; model.quizRight = model.quizAsked = 0; }
     if (target == App::Wifi || target == App::Sound || target == App::Motion) { if (!SettingsStore::loadTools(model.tools)) model.tools = {}; }
     if (target == App::Wifi) { auto& m = model; m.wifiTab = m.wifiIndex = 0; m.wifiApCount = m.pingCount = m.lanCount = 0; m.wifiBusy = false; m.wifiNote[0] = 0; m.wakeSentAt = 0; }
@@ -1993,10 +1993,15 @@ void Runtime::key(Key key, uint64_t now) {
         if (count && (key == Key::Up || key == Key::Down)) { m.feishuIndex = (m.feishuIndex + (key == Key::Up ? count - 1 : 1)) % count; m.feishuSaying = false; }
         if (key == Key::Confirm && count && !m.feishuDetail) { m.feishuDetail = true; m.feishuSaying = false; m.confirmTaken = true; }
     } else if (active_ == App::Hot) {
-        // Up/Down move through the board, in the list or the detail; Confirm opens or closes the detail.
-        auto& m = model;
-        if (m.hotCount && (key == Key::Up || key == Key::Down)) m.hotIndex = (m.hotIndex + (key == Key::Up ? m.hotCount - 1 : 1)) % m.hotCount;
-        if (key == Key::Confirm && m.hotCount) m.hotDetail = !m.hotDetail;
+        // Up/Down move through the board, in the list or the detail, where they first scroll a long summary a screen
+        // at a time (a line kept); Confirm opens or closes the detail.
+        auto& m = model; const auto& h = m.page.hot;
+        const unsigned shown = m.hotScroll ? Model::kHotMoreLines : Model::kHotLines;
+        const unsigned lines = m.hotDetail && h.detailFor == m.hotIndex ? uiTextLines(h.desc, 224) : 0;
+        if (key == Key::Down && m.hotScroll + shown < lines) m.hotScroll += shown - 1;
+        else if (key == Key::Up && m.hotScroll) m.hotScroll = m.hotScroll > Model::kHotLines - 1 ? m.hotScroll - (Model::kHotMoreLines - 1) : 0;
+        else if (m.hotCount && (key == Key::Up || key == Key::Down)) { m.hotIndex = (m.hotIndex + (key == Key::Up ? m.hotCount - 1 : 1)) % m.hotCount; m.hotScroll = 0; }
+        if (key == Key::Confirm && m.hotCount) { m.hotDetail = !m.hotDetail; m.hotScroll = 0; }
     } else if (active_ == App::Memo) {
         // The list: Up/Down pick a row; Confirm on the 录音 row records (LiveServices), on a note opens it. An open
         // note: Up/Down scroll it, Confirm closes it. While recording the keys belong to LiveServices.
@@ -2088,11 +2093,13 @@ void Runtime::key(Key key, uint64_t now) {
         // 选台: Up/Down move round the rows; Confirm on 地区 opens the regions, on a station plays it,
         // on a region asks for its stations (the list stays, on the first of them).
         auto& m = model;
-        const unsigned rows = 1 + (m.radioList == 2 ? std::size(kRadioRegions) : m.mediaCount);
+        // The regions end with 我的电台 (one Up from 本地); with none added it only says where to add them.
+        const unsigned rows = 1 + (m.radioList == 2 ? kMyRadioRegion : m.mediaCount);
         if (key == Key::Up || key == Key::Down) m.radioRow = (m.radioRow + (key == Key::Up ? rows - 1 : 1)) % rows;
         if (key == Key::Confirm) {
             if (m.radioList == 1 && !m.radioRow) { m.radioList = 2; m.radioRow = m.radioRegion; }
             else if (m.radioList == 1) { m.radioPlay = m.radioRow; m.radioList = 0; }
+            else if (m.radioRow == kMyRadioRegion && !m.radioMine) {}
             else { m.radioArea = m.radioRow + 1; m.radioRegion = m.radioRow; m.mediaCount = 0; m.radioList = 1; m.radioRow = 1; }
         }
     } else if (active_ == App::Book) {

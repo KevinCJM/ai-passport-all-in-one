@@ -70,7 +70,7 @@ std::atomic<int> apClients{}, wifiReason{}, appId{}, actionResult{}, wifiRetryBu
 std::atomic<int64_t> wifiRetryAt{};
 // 已保存的 WiFi: a join is under way (cleared when it connects or gives up); a scan for saved networks runs or is done.
 // joinTarget is the saved network being joined; its password is cleared once it is remembered or failed.
-std::atomic<bool> wifiConnecting{},autoScanDone{};std::atomic<unsigned> wifiScans{},wifiJoins{};
+std::atomic<bool> wifiConnecting{},wifiAssociated{},autoScanDone{};std::atomic<unsigned> wifiScans{},wifiJoins{};
 bool autoScanning=false,joinActive=false;int64_t nextAutoScan=0;WifiNetwork joinTarget{};
 std::atomic<unsigned> wifiRetries{};
 std::atomic<unsigned> pagePrepareUs{},pageRenderUs{},pageSpiUs{},renderPixelsLast{},renderSpiUsLast{},renderLastUs{},renderMaxUs{},renderCount{},loopMaxUs{};std::atomic<uint64_t> renderTotalUs{};
@@ -152,8 +152,9 @@ void wifiEvent(void*, esp_event_base_t base, int32_t id, void* data) {
 #ifdef PASSPORT_DEVICE
         if(id==WIFI_EVENT_SCAN_DONE){wifiPortal.scanDone();autoScanDone=true;}
 #endif
+        if (id == WIFI_EVENT_STA_CONNECTED) wifiAssociated = true;  // let in by the router; the address comes next
         if (id == WIFI_EVENT_STA_DISCONNECTED) {
-            station = false;
+            station = wifiAssociated = false;
             wifiReason = static_cast<wifi_event_sta_disconnected_t*>(data)->reason;
             if (wifiReason != WIFI_REASON_ASSOC_LEAVE) wifiConnecting = false;  // not the disconnect before a new join
             if (wifiRetryBudget>0) wifiRetryAt=esp_timer_get_time()+2000000;
@@ -202,7 +203,7 @@ int stationConnect(bool correct, bool automatic=false) {
     const int modeResult=esp_wifi_set_mode(board::provisioning()?WIFI_MODE_APSTA:WIFI_MODE_STA);
     if(modeResult)return modeResult;
 #endif
-    station = false; wifiReason = 0;
+    station = wifiAssociated = false; wifiReason = 0;
     wifi_config_t config{};
     // The network set up on the phone, else a saved one being joined, else the last joined.
     const char* ssid=joinActive?joinTarget.ssid:settings.wifiSsid;const char* stored=joinActive?joinTarget.password:settings.wifiPassword;
@@ -213,6 +214,12 @@ int stationConnect(bool correct, bool automatic=false) {
     const char* password = correct ? stored : "incorrect-test-password";
     memcpy(config.sta.password, password, strlen(password));
     config.sta.threshold.authmode = *password ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+#ifdef PASSPORT_DEVICE
+    config.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;  // WPA3 routers use either way
+    // A network set up on the phone or picked from the list, and every retry: hear all channels and join the strongest
+    // router of that name, not the first one found. The usual join keeps the quick scan (it saves 1-2 s at boot).
+    if (wifiPending || joinActive || automatic) { config.sta.scan_method = WIFI_ALL_CHANNEL_SCAN; config.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL; }
+#endif
     int rc = esp_wifi_set_config(WIFI_IF_STA, &config);
 #ifndef PASSPORT_DEVICE
     if (!rc) rc = esp_wifi_start();
@@ -403,10 +410,24 @@ int gapEvent(ble_gap_event* event, void*) {
     }
     return 0;
 }
+// A new firmware can move the GATT handles. A bonded Mac keeps its cached table (no GATT caching here) and kept reading
+// the old handles until the badge was forgotten; Service Changed makes every bonded computer discover again. NimBLE
+// keeps the pending indication for computers not connected now and sends it once they reconnect encrypted.
+void gattChangedAfterUpdate() {
+    uint8_t built[8],seen[8]{};size_t size=sizeof(seen);memcpy(built,esp_app_get_description()->app_elf_sha256,sizeof(built));
+    nvs_handle_t h;if(nvs_open("passport_ble",NVS_READWRITE,&h)!=ESP_OK)return;
+    if(nvs_get_blob(h,"gatt",seen,&size)!=ESP_OK||memcmp(seen,built,sizeof(built))){
+        ble_svc_gatt_changed(0x0001,0xffff);
+        if(nvs_set_blob(h,"gatt",built,sizeof(built))==ESP_OK)nvs_commit(h);
+        puts("BLE_GATT_CHANGED");
+    }
+    nvs_close(h);
+}
 void onSync() {
     const int rc = ble_hs_util_ensure_addr(0);
     // A failed sync still marks the host ready to stop: bleStop refuses until then, so it held NimBLE until reboot.
     if (rc || ble_hs_id_infer_auto(0,&addressType)) { puts("BLE_SYNC_FAILED"); advResult=-101; ble_npl_eventq_put(nimble_port_get_dflt_eventq(),&bleReadyEvent); return; }
+    gattChangedAfterUpdate();
     advertise();
     // Run the ACK after the entire host sync callback has returned.
     ble_npl_eventq_put(nimble_port_get_dflt_eventq(),&bleReadyEvent);
@@ -1001,7 +1022,7 @@ extern "C" void app_main() {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     // /app_state builds a bounded 2 KiB JSON snapshot; simulator and badge need the same stack budget.
     config.stack_size = 6144;
-    config.max_uri_handlers = 26;  // 22 + /content/* + /book + /health + /language
+    config.max_uri_handlers = 27;  // 22 + /content/* + /book + /health + /language + /myradios
     config.uri_match_fn=httpd_uri_match_wildcard;
 #ifdef PASSPORT_DEVICE
     config.lru_purge_enable=true;
@@ -1270,7 +1291,9 @@ extern "C" void app_main() {
                 memset(pendingWifi.wifiPassword,0,sizeof(pendingWifi.wifiPassword));dirty=true;
             }else if(esp_timer_get_time()>wifiJoinDeadline||(wifiReason&&wifiReason!=8&&!wifiRetryBudget&&!wifiRetryAt)){
                 wifiPending=false;wifiRetryBudget=0;wifiRetryAt=0;
-                const char* reason=wifiReason==201?"未找到该网络，请确认是 2.4 GHz WiFi":wifiReason==2||wifiReason==15||wifiReason==202||wifiReason==204?"密码错误或认证失败，请检查后重试":"连接超时，请检查信号或密码后重试";
+                // The driver's code goes along: a user's screenshot then says what went wrong.
+                const int code=wifiReason;char reason[160];const char* why=portal::joinProblem(code,wifiAssociated,wifiPortal.rssi(pendingWifi.wifiSsid));
+                if(code)snprintf(reason,sizeof(reason),"%s（代码 %d）",why,code);else snprintf(reason,sizeof(reason),"%s",why);
                 wifiPortal.phase("failed",reason,pendingWifi.wifiSsid);strcpy(runtime.model.wifiSetupStatus,"连接失败 · 请在手机重试");memset(pendingWifi.wifiPassword,0,sizeof(pendingWifi.wifiPassword));dirty=true;
             }
         }

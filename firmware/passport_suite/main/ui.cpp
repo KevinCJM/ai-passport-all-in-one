@@ -500,25 +500,27 @@ void renderMedia(const Model& model){
     // 选台: the stations under a 地区 row, or the regions under 本地; five rows in view round the one picked.
     visible(mediaList,model.radioList);
     if(model.radioList){
-        const bool regions=model.radioList==2;const unsigned rows=1+(regions?std::size(kRadioRegions):model.mediaCount),selected=model.radioRow%rows;
+        const bool regions=model.radioList==2;const unsigned rows=1+(regions?kMyRadioRegion:model.mediaCount),selected=model.radioRow%rows;
         snprintf(text,sizeof(text),"%u / %u",selected+1,rows);setLabel(mediaPosition,text);
         const unsigned first=rows>kPodcastRows?std::min(selected>2?selected-2:0,rows-kPodcastRows):0;
         for(unsigned i=0;i<kPodcastRows;++i){
             const unsigned at=first+i;visible(mediaRows[i],at<rows);if(at>=rows)continue;
             char name[64],note[64];
             if(regions){
-                if(at)snprintf(name,sizeof(name),"%s",kRadioRegions[at-1]);else snprintf(name,sizeof(name),"%s","本地");
-                unsigned count=0;if(at)for(const auto& s:kRadioStations)count+=s.region==at-1;
-                if(at)snprintf(note,sizeof(note),"%u 个电台",std::min<unsigned>(count,Model::kRadioIds));
+                snprintf(name,sizeof(name),"%s",radioRegionName(at));
+                unsigned count=at==kMyRadioRegion?model.radioMine:0;if(at&&at<kMyRadioRegion)for(const auto& s:kRadioStations)count+=s.region==at-1;
+                if(at==kMyRadioRegion&&!count)snprintf(note,sizeof(note),"%s","在手机配置页添加");
+                else if(at)snprintf(note,sizeof(note),"%u 个电台",std::min<unsigned>(count,Model::kRadioIds));
                 else if(*model.radioHome)snprintf(note,sizeof(note),"所在城市：%s",model.radioHome);else snprintf(note,sizeof(note),"%s","手机配置页可选择所在城市");
                 if(at==model.radioRegion)strncat(note," · 当前",sizeof(note)-strlen(note)-1);
             }else if(!at){
-                if(model.radioRegion)snprintf(name,sizeof(name),"地区：%s ›",kRadioRegions[model.radioRegion-1]);
+                if(model.radioRegion)snprintf(name,sizeof(name),"地区：%s ›",radioRegionName(model.radioRegion));
                 else if(*model.radioHome)snprintf(name,sizeof(name),"地区：本地 · %s ›",model.radioHome);else snprintf(name,sizeof(name),"%s","地区：本地 ›");
                 snprintf(note,sizeof(note),"%s","确认：换个地区听");
             }else{
-                const auto& s=kRadioStations[model.radioIds[at-1]];snprintf(name,sizeof(name),"%s",s.name);
-                snprintf(note,sizeof(note),"%s%s",s.region?kRadioRegions[s.region]:"全国 · 网络",at-1!=model.mediaIndex?"":model.mediaPlaying?" · 正在播放":" · 当前");
+                const uint16_t id=model.radioIds[at-1];const bool mine=id>=kMyRadioId;const auto& s=kRadioStations[mine?0:id];
+                snprintf(name,sizeof(name),"%s",mine?model.radioNames[(id-kMyRadioId)%kMyRadioMax]:s.name);
+                snprintf(note,sizeof(note),"%s%s",mine?"我的电台":s.region?kRadioRegions[s.region]:"全国 · 网络",at-1!=model.mediaIndex?"":model.mediaPlaying?" · 正在播放":" · 当前");
             }
             const bool on=at==selected;
             setBgColor(mediaRows[i],lv_color_hex(on?kAccent:kPanel),0);
@@ -1371,7 +1373,8 @@ void renderSound(const Model& m){
         snprintf(text,sizeof(text),"标准音 A4 = %u Hz",t.a4);setLabel(soundInfo,text);
     }else{
         snprintf(text,sizeof(text),"%u",t.bpm);setLabel(soundBig,text);setTextColor(soundBig,lv_color_hex(m.soundRunning?kAccent:kText),0);
-        setLabel(soundSub,m.soundRunning?"BPM  ·  4/4 拍进行中":"BPM  ·  确认开始");setLabel(soundInfo,"音量跟随系统设置");
+        setLabel(soundSub,m.soundFailed?"扬声器无法打开":m.soundRunning?"BPM  ·  4/4 拍进行中":"BPM  ·  确认开始");
+        snprintf(text,sizeof(text),"音量 %u%%  ·  在系统设置调整",m.volume);setLabel(soundInfo,text);
     }
     lv_obj_invalidate(soundView);
 }
@@ -1512,10 +1515,12 @@ const char* wrapEnd(const char* s,int room){
 // words: English wraps between words (wrapEnd).
 void paragraph(Painter& p,const char* s,int y,unsigned most,uint32_t color,int x1=0,int x2=223,bool words=false){
     for(unsigned line=0;*s&&line<most;++line){
-        const bool last=line+1==most;const int room=x2-x1+1-(last?lv_font_get_glyph_width(LV_FONT_DEFAULT,0x2026,0):0);
+        const bool last=line+1==most;const int full=x2-x1+1;
         if(words)while(*s==' ')++s;
+        // Room for the "…" only when more text follows: a last line that just fits is shown whole.
+        const bool cut=last&&*lineEnd(s,full);const int room=cut?full-lv_font_get_glyph_width(LV_FONT_DEFAULT,0x2026,0):full;
         const char* start=s;s=words&&!last?wrapEnd(s,room):lineEnd(s,room);
-        char text[100];fitText(text,sizeof(text)-3,start,s-start);if(last&&*s)strcat(text,"…");
+        char text[100];fitText(text,sizeof(text)-3,start,s-start);if(cut)strcat(text,"…");
         p.text(text,x1,y+int(line)*20,x2,color);
     }
 }
@@ -2007,12 +2012,17 @@ void drawHotDetail(Painter& p,const Model& m){
     hotHeat(heat,sizeof(heat),r.score);snprintf(text,sizeof(text),"热度 %s",heat);p.text(text,42,1,150,kMuted);
     hotTag(p,r.tag,150,1);
     snprintf(text,sizeof(text),"%u/%u",m.hotIndex+1,m.hotCount);p.text(text,180,3,219,kMuted,LV_TEXT_ALIGN_RIGHT,&lv_font_montserrat_14);
-    const bool ready=h.detailFor==m.hotIndex;
-    paragraph(p,ready?h.title:r.title,30,2,kText);
-    p.rect(0,74,223,74,kBorder);
+    // Past its first screen the summary takes the title's place.
+    const bool ready=h.detailFor==m.hotIndex,more=ready&&m.hotScroll;
+    if(!more){paragraph(p,ready?h.title:r.title,30,2,kText);p.rect(0,74,223,74,kBorder);}
     if(!ready)p.text(m.livePhase==LivePhase::Error?m.liveState:"正在加载…",0,84,223,kMuted);
     else if(!*h.desc)p.text("暂无摘要",0,84,223,kMuted);
-    else paragraph(p,h.desc,82,7,kMuted);
+    else{
+        const unsigned lines=uiTextLines(h.desc,224),most=more?Model::kHotMoreLines:Model::kHotLines;
+        const char* from=h.desc;for(unsigned i=0;i<m.hotScroll;++i)from=lineEnd(from,224);
+        paragraph(p,from,more?28:82,most,kMuted);
+        if(lines>Model::kHotLines){snprintf(text,sizeof(text),"%u-%u / %u 行",m.hotScroll+1,std::min(m.hotScroll+most,lines),lines);p.text(text,0,232,223,0x5f7f94,LV_TEXT_ALIGN_RIGHT);return;}
+    }
     if(m.hotUpdated&&m.clockValid){const time_t at=m.hotUpdated;tm t{};localtime_r(&at,&t);snprintf(text,sizeof(text),"百度热搜  ·  %02d:%02d 更新",t.tm_hour,t.tm_min);p.text(text,0,232,223,0x5f7f94);}
 }
 void drawHot(lv_event_t* e){

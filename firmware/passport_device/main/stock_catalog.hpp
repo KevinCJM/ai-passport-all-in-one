@@ -133,22 +133,29 @@ private:
     }
 };
 // Every string value after `key` (e.g. "\"title\":\""), wherever it appears, one at a time as the reply arrives.
-// Escapes are kept as they are; longer values are cut.
-class FieldScan {
+// Escapes are undone (all but \uXXXX, which these sources use only in links); longer values are cut.
+template <size_t N = 256> class FieldScanOf {
 public:
     using Item = void (*)(void* context, const char* text);
-    FieldScan(const char* key, Item item, void* context) : key_(key), item_(item), context_(context) {}
+    FieldScanOf(const char* key, Item item, void* context) : key_(key), item_(item), context_(context) {}
     void feed(const char* data, size_t size) { for (size_t i = 0; i < size; ++i) put(data[i]); }
-    void reset(void* context) { *this = FieldScan(key_, item_, context); }
+    void reset(void* context) { *this = FieldScanOf(key_, item_, context); }
 private:
     const char* key_; Item item_; void* context_;
-    unsigned matched_{}, used_{}; bool inside_{}; char text_[256]{};
+    unsigned matched_{}, used_{}; bool inside_{}, escape_{}; char text_[N]{};
     void put(char c) {
-        if (inside_) { if (c == '"') { inside_ = false; text_[used_] = 0; item_(context_, text_); } else if (used_ < sizeof(text_) - 1) text_[used_++] = c; return; }
+        if (inside_) {
+            if (escape_) { escape_ = false; if (c == 'n' || c == 'r' || c == 't') c = ' '; }
+            else if (c == '\\') { escape_ = true; return; }
+            else if (c == '"') { inside_ = false; text_[used_] = 0; item_(context_, text_); return; }
+            if (used_ < sizeof(text_) - 1) text_[used_++] = c;
+            return;
+        }
         matched_ = c == key_[matched_] ? matched_ + 1 : c == key_[0];
         if (!key_[matched_]) { inside_ = true; used_ = matched_ = 0; }
     }
 };
+using FieldScan = FieldScanOf<>;
 // Each JSON value `depth` brackets deep (counting [ and {) whole, as the reply arrives: with depth 3 the rows of
 // {"list":[[...],[...]]}. One longer than the buffer is skipped.
 class JsonSlices {

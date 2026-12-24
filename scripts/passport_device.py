@@ -44,11 +44,17 @@ def connected_passport(expected):
 
 class StaleBond(Exception):pass  # Windows: linked, but the encrypted characteristics are missing or refused
 
+# macOS: the Mac still holds keys the badge no longer has (a full flash erased its bonds, or newer pairings pushed this
+# one out). CoreBluetooth then fails every encrypted read and never pairs again by itself; only the user can forget it.
+MAC_STALE_MARKS=('peer removed pairing information','encryption is insufficient','authentication is insufficient')
+MAC_STALE_HINT='蓝牙配对已失效：请在「系统设置 › 蓝牙」里忽略 AI-Passport 胸牌，再回到胸牌首页，Mac 弹出配对请求时点「连接」'
+def mac_stale_bond(error):return sys.platform=='darwin' and any(m in str(error).lower() for m in MAC_STALE_MARKS)
+
 class Radio:
  def __init__(self,mac):
   self.loop=asyncio.new_event_loop();self.client=None;self.device=None;self.events=collections.deque(maxlen=1024);self.lock=threading.Lock();self.dropped=0
   self.expected='AI-Passport-'+mac.replace(':','').upper()
-  self.rpc_lock=asyncio.Lock();self.connect_lock=asyncio.Lock();self.sequence=0;self.repaired=False
+  self.rpc_lock=asyncio.Lock();self.connect_lock=asyncio.Lock();self.sequence=0;self.repaired=False;self.stale_bond=False
   self.thread=threading.Thread(target=self.loop.run_forever,daemon=True);self.thread.start()
  async def open_client(self):
   """Connects and proves the encrypted characteristics answer; Windows: StaleBond when the link is up but they don't."""
@@ -87,7 +93,8 @@ class Radio:
    await self.call('connect',{})
    self.sequence=self.sequence%0xffffffff+1
    try:return await ble_request(self.client,self.sequence,token,path,data)
-   except (BleakError,TimeoutError):
+   except (BleakError,TimeoutError) as error:
+    if mac_stale_bond(error):self.stale_bond=True
     # A system connection can survive failed security; retry with a fresh client.
     self.device=None
     await self.call('disconnect',{})
@@ -128,8 +135,10 @@ class Radio:
        except Exception as failure:print('BLE unpair failed:',failure,file=sys.stderr,flush=True)
        client=await self.open_client()
      except StaleBond as error:self.device=None;raise RuntimeError('蓝牙加密连接失败：请在 Windows 设置 → 蓝牙 里删除 '+self.expected+'，重启胸牌后再连') from error
-     except BaseException:self.device=None;raise
-     self.client=client;self.repaired=False
+     except BaseException as error:
+      if mac_stale_bond(error):self.stale_bond=True
+      self.device=None;raise
+     self.client=client;self.repaired=self.stale_bond=False
     return {'ok':True,'result':{'connected':self.client.is_connected}}
   if action=='rssi':
    # 离座锁屏: the connected badge's signal (CoreBluetooth readRSSI), None while the link is down.

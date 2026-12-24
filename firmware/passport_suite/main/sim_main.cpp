@@ -1125,7 +1125,16 @@ void toolPagesTests(Runtime& runtime){
     {auto& h=m.page.hot;h.detailFor=2;strcpy(h.title,"去不去养老院 老人子女谁说了算");
      strcpy(h.desc,"近日，重庆90多岁的苏大爷将6名子女告上法庭，要求每人每月支付700元赡养费送自己去养老院并定期探望。此前苏大爷随长子生活近十年，因年事渐高照料吃力。");}
     uiRender(runtime);uiCapture("hot_detail");
-    runtime.key(Key::Down,523);CHECK(m.hotIndex==3&&m.hotDetail);runtime.key(Key::Confirm,523);CHECK(!m.hotDetail);
+    runtime.key(Key::Down,523);CHECK(m.hotIndex==3&&m.hotDetail&&!m.hotScroll);
+    // A summary over seven lines scrolls first (a line kept), then the next item; Up goes back the same way.
+    {auto& h=m.page.hot;h.detailFor=3;strcpy(h.title,"陌生人凌晨从床上抬走女子送戒瘾机构");
+     strcpy(h.desc,"湖北襄阳31岁的李璇做游戏陪玩，父亲李伟群认为其沉迷网络。2025年10月，他花钱雇人撬开窗户，将熟睡的李璇带走，送入重庆赋苗戒网瘾机构。李璇在机构遭殴打、体罚159天后回家并报警。她称自己呼救时父亲仍继续转账，父女信任破裂。目前，机构及相关人员已被刑事立案，案件已开庭。");
+     CHECK(uiTextLines(h.desc)>Model::kHotLines&&uiTextLines(h.desc)<=Model::kHotLines-1+Model::kHotMoreLines);
+     uiRender(runtime);uiCapture("hot_detail_long");
+     runtime.key(Key::Down,523);CHECK(m.hotIndex==3&&m.hotScroll==Model::kHotLines-1);uiRender(runtime);uiCapture("hot_detail_scrolled");
+     runtime.key(Key::Up,523);CHECK(m.hotIndex==3&&!m.hotScroll);runtime.key(Key::Down,523);runtime.key(Key::Down,523);CHECK(m.hotIndex==4&&!m.hotScroll);
+     runtime.key(Key::Up,523);CHECK(m.hotIndex==3&&!m.hotScroll);}
+    runtime.key(Key::Confirm,523);CHECK(!m.hotDetail);
     runtime.key(Key::Confirm,523);runtime.key(Key::Back,523);CHECK(runtime.active()==App::Hot&&!m.hotDetail);
     m.hotCount=0;
     // 语音笔记: the cloud's text is saved newest first (addMemo); row 0 records (LiveServices), Confirm opens a note and
@@ -1386,6 +1395,7 @@ void toolPagesTests(Runtime& runtime){
     {const auto bpm=m.tools.bpm;runtime.key(Key::Up,522);CHECK(m.tools.bpm==bpm+5);runtime.key(Key::Down,522);CHECK(m.tools.bpm==bpm);}
     runtime.key(Key::Confirm,522);CHECK(m.soundRunning);runtime.connection(false,522);CHECK(runtime.power(522+999999)==Power::Awake);runtime.connection(true,522);
     m.soundBeat=0;uiRender(runtime);uiCapture("sound_metronome");
+    m.soundFailed=true;uiRender(runtime);uiCapture("sound_speaker_failed");m.soundFailed=false;
     CHECK(runtime.longKey(false,522)&&m.soundView==0&&!m.soundRunning);
     m.livePhase=phase;
     runtime.key(Key::Back,517);CHECK(runtime.active()==App::Menu);
@@ -1826,6 +1836,14 @@ extern "C" void app_main() {
         runtime.key(Key::Up,11);runtime.key(Key::Confirm,12);CHECK(m.radioList==1&&m.radioArea==3&&m.radioRegion==2&&!m.mediaCount&&m.radioRow==1);
         runtime.key(Key::Back,13);CHECK(!m.radioList&&runtime.active()==App::Radio);
         runtime.radioStations(14);runtime.key(Key::Confirm,15);runtime.key(Key::Back,16);CHECK(m.radioList==1);runtime.key(Key::Back,17);CHECK(!m.radioList);
+        // 我的电台: one Up from 本地; with none added Confirm stays on the regions, else it is asked for like a region.
+        m.radioArea=m.radioRegion=0;m.radioMine=0;runtime.radioStations(18);runtime.key(Key::Up,19);runtime.key(Key::Confirm,20);CHECK(m.radioList==2&&m.radioRow==0);
+        runtime.key(Key::Up,21);CHECK(m.radioRow==kMyRadioRegion);runtime.key(Key::Confirm,22);CHECK(m.radioList==2&&!m.radioArea);
+        uiRender(runtime);uiCapture("media_radio_mine_empty");
+        m.radioMine=2;runtime.key(Key::Confirm,23);CHECK(m.radioList==1&&m.radioArea==kMyRadioRegion+1&&m.radioRegion==kMyRadioRegion);
+        m.radioArea=0;m.mediaCount=2;m.radioIds[0]=kMyRadioId;m.radioIds[1]=kMyRadioId+1;m.mediaIndex=0;strcpy(m.radioNames[0],"经典老歌");strcpy(m.radioNames[1],"BBC World Service");
+        uiRender(runtime);uiCapture("media_radio_mine");
+        runtime.key(Key::Back,24);CHECK(!m.radioList);m.radioMine=0;
         m.radioArea=m.radioRegion=0;m.mediaPlaying=false;
     }
     runtime.model.mediaCount=0;
