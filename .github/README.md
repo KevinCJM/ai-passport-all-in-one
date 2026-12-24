@@ -24,6 +24,7 @@ AI Passport 胸牌（ESP32-C3、8 MB Flash、无 PSRAM、240×320 屏、三个�
 - **百度热榜正文显示不全**：摘要存储从 239 字节加到 479 字节，长摘要先用上下键翻看，再换下一条。百度接口只提供摘要，没有全文。
 - **手机配置 WiFi 总提示超时**：支持只开 WPA3 的路由器；同名路由器选信号最强的；密码错误、找不到、加密不支持、路由器拒绝、没分到 IP、信号弱分别提示，并附错误代码。要连手机热点时，请用另一台手机来配置。
 - **Mac 蓝牙要忽略后重连**：胸牌保存的配对从 4 个加到 8 个，更新固件后会通知电脑重新读取蓝牙服务。升级后如果仍连不上，在 Mac「系统设置 › 蓝牙」里忽略一次再配对。
+- **电脑助手 0.1.30**：Mac 蓝牙配对失效时，助手会提示去「系统设置 › 蓝牙」忽略胸牌再重新配对，不再只是一直显示等待连接。
 
 ## 0.5.52 更新：收音机一直缓冲
 
@@ -294,7 +295,7 @@ python -m esptool --chip esp32c3 -p PORT -b 921600 write-flash \
 
 ## 电脑助手（Mac / Windows）
 
-电脑助手是运行在电脑上的配套程序（源码 `scripts/passport_assistant.py`，当前版本 `0.1.29-preview`）。语音输入、AI 控制器、电脑监控、离座锁屏、飞书提醒、打开电脑程序和 USB 借网等功能，需要电脑上开着助手。胸牌和电脑之间优先走 USB 线，拔线后自动改走蓝牙。
+电脑助手是运行在电脑上的配套程序（源码 `scripts/passport_assistant.py`，当前版本 `0.1.30-preview`）。语音输入、AI 控制器、电脑监控、离座锁屏、飞书提醒、打开电脑程序和 USB 借网等功能，需要电脑上开着助手。胸牌和电脑之间优先走 USB 线，拔线后自动改走蓝牙。
 
 | | Mac | Windows（预览） |
 | --- | --- | --- |
@@ -307,7 +308,7 @@ python -m esptool --chip esp32c3 -p PORT -b 921600 write-flash \
 
 ### 1. 安装
 
-安装包在 [Releases › 电脑助手 0.1.29 预览版](https://github.com/KevinCJM/ai-passport-all-in-one/releases/tag/assistant-v0.1.29-preview)：Mac 下载 `…-macos-arm64.pkg`，Windows 下载 `…-windows-x64.zip`，可用同页的 `SHA256SUMS` 校验。
+安装包在 [Releases › 电脑助手 0.1.30 预览版](https://github.com/KevinCJM/ai-passport-all-in-one/releases/tag/assistant-v0.1.30-preview)：Mac 下载 `…-macos-arm64.pkg`，Windows 下载 `…-windows-x64.zip`，可用同页的 `SHA256SUMS` 校验。
 
 **Mac**：双击 `.pkg` 安装，助手会装进「应用程序」。安装包没有签名和 Apple 公证，双击安装包或第一次打开时如果提示无法验证，到「系统设置 › 隐私与安全性」点「仍要打开」。
 
