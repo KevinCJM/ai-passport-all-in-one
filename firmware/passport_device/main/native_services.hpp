@@ -34,6 +34,10 @@ private:
     Job pending_{},current_{};bool pendingReady_{},network_{},memoryWaiting_{};int64_t pendingSince_{};
     std::atomic<uint32_t> desired_{},owner_{},macroRequest_{};
     std::atomic<bool> finished_{},allowed_{},ready_{},busy_{},online_{};
+    // Netease/Ximalaya: this task is fetching over HTTPS or playing audio and needs the memory the BLE stack
+    // holds. main() stops Bluetooth while it is set (ble_stop asks main through passport_ble_active) and brings
+    // it back when the page is only showing a list or paused, so the computer link stays up while browsing.
+    std::atomic<bool> memoryNeed_{};
     std::atomic<unsigned> httpCount_{},httpStatus_{},weatherUpdates_{},chatTx_{},chatRx_{},mediaBytes_{},mediaUnderruns_{},stackFree_{};
     std::atomic<unsigned> ttsStarts_{},ttsStops_{},listenStarts_{};
     std::atomic<unsigned> httpRetries_{},cloudChecks_{},connectAttempts_{},readFailHeap_{};
@@ -152,6 +156,10 @@ public:
     bool isCancelled()const{return cancelled();}
     // The home page keeps Bluetooth up; its job asks for the memory only when it really goes online (HTTPS).
     bool online()const{return online_;}
+    bool memoryNeed()const{return memoryNeed_.load();}
+    // Netease/Ximalaya: true raises the request and waits until Bluetooth has handed its memory back; false
+    // releases it so main() can restart Bluetooth. Already-set true returns at once.
+    void needMemory(bool need);
     bool allowLocation(bool);
     void cityName(char*,size_t)const;  // the city set, as Settings shows it ("" when none)
     void snapshot(char*,size_t)const;

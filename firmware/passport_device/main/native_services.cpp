@@ -1,5 +1,6 @@
 #include "tool_tasks.hpp"
 #include "native_services.hpp"
+extern "C" bool passport_ble_active(void);  // main.cpp: BLE stack (host or controller) still holds its heap
 #include "board.hpp"
 #include "network_policy.hpp"
 #include "word_list.hpp"
@@ -223,8 +224,14 @@ void logVoice(const char* tag,const char* text){
     memcpy(voiceLog+voiceLogUsed,line,n+1);voiceLogUsed+=n;
 }}
 void voiceTimes(char* out,size_t size,bool log){snprintf(out,size,log?"{\"voice_ms\":[%d,%d,%d,%d,%d,%d],\"voice_log\":\"%s\"}":"[%d,%d,%d,%d,%d,%d]",voiceMs[0].load(),voiceMs[1].load(),voiceMs[2].load(),voiceMs[3].load(),voiceMs[4].load(),voiceMs[5].load(),voiceLog);}
+void NativeServices::needMemory(bool need){
+    if(!need){memoryNeed_.store(false);return;}
+    if(memoryNeed_.exchange(true))return;
+    // main() sees memoryNeed and calls bleStop; wait until NimBLE/controller memory is really back (70 ms).
+    for(unsigned i=0;i<200&&passport_ble_active()&&!cancelled();++i)vTaskDelay(pdMS_TO_TICKS(15));
+}
 void NativeServices::poll(){
-    if(task_&&finished_.load()){vTaskDelete(task_);task_=nullptr;finished_=false;busy_=false;}
+    if(task_&&finished_.load()){vTaskDelete(task_);task_=nullptr;finished_=false;busy_=false;memoryNeed_=false;}
     // 语音唤醒 holds about 57 KB while it listens; main stops it first (LiveServices::nativeBusy), then this starts.
     if(!task_&&pendingReady_&&!tools::codecHolding()&&(uiPreparedFor(pending_.app)||(!strcmp(pending_.operation,"probe")&&uiPreparedFor(App::Home)))){current_=pending_;owner_=current_.generation;finished_=false;xQueueReset(actions_);
         // Radio and Words stream plain HTTP (openStream refuses TLS) and measured 3.3 KiB peak; the HTTPS pages
@@ -242,7 +249,7 @@ void NativeServices::poll(){
         }else{pendingReady_=false;busy_=true;memoryWaiting_=false;error_=0;if(current_.app==App::Chat||transcribing()){voiceFrom=pendingSince_;for(auto& v:voiceMs)v=-1;stamp(0);logVoice("开始",transcribing()?"语音":"聊天");}}
     }
 }
-void NativeServices::run(void* context){auto& self=*static_cast<NativeServices*>(context);self.work();self.closeSocket();self.prerolling_=false;self.preroll_.reset();if((self.current_.app==App::Chat&&strcmp(self.current_.operation,"probe"))||self.transcribing()||self.current_.app==App::Radio||self.current_.app==App::Podcast||self.current_.app==App::Words||self.current_.app==App::Daily||self.current_.app==App::Netease||self.current_.app==App::Ximalaya)self.audio_.stop();self.ready_=self.listening_=self.speaking_=self.playing_=self.online_=false;self.finished_=true;vTaskSuspend(nullptr);}
+void NativeServices::run(void* context){auto& self=*static_cast<NativeServices*>(context);self.work();self.closeSocket();self.prerolling_=false;self.preroll_.reset();if((self.current_.app==App::Chat&&strcmp(self.current_.operation,"probe"))||self.transcribing()||self.current_.app==App::Radio||self.current_.app==App::Podcast||self.current_.app==App::Words||self.current_.app==App::Daily||self.current_.app==App::Netease||self.current_.app==App::Ximalaya)self.audio_.stop();self.ready_=self.listening_=self.speaking_=self.playing_=self.online_=false;self.memoryNeed_=false;self.finished_=true;vTaskSuspend(nullptr);}
 void NativeServices::work(){if(cancelled())return;if(!strcmp(current_.operation,"speak"))memo();else if(!strcmp(current_.operation,"locate"))locate();else if(current_.app==App::Home)home();else if(current_.app==App::Chat)chat();else if(current_.app==App::Radio)media();else if(current_.app==App::Podcast)podcast();else if(current_.app==App::Words)words();else if(current_.app==App::News)news();else if(current_.app==App::Rate)rates();else if(current_.app==App::History)history();else if(current_.app==App::Daily)daily();else if(current_.app==App::Quake)quake();else if(current_.app==App::Quiz)quiz();else if(current_.app==App::Hacker)hacker();else if(current_.app==App::Forecast)forecast();else if(current_.app==App::Stock)stock();else if(current_.app==App::Macro)macro();else if(current_.app==App::Typhoon)typhoon();else if(current_.app==App::Train)train();else if(current_.app==App::Hot)hot();else if(current_.app==App::Netease)netease();else if(current_.app==App::Ximalaya)ximalaya();else if(transcribing())memo();stackFree_=uxTaskGetStackHighWaterMark(nullptr);}
 // Once per boot: the clock synced (syncClock) and 小智's answer for each identity (cloudIdentity).
 namespace {bool clockTried;char cachedUrl[160],cachedToken[160];uint8_t cachedFor[6];}

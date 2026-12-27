@@ -60,7 +60,7 @@ Runtime& runtime=startupObject<Runtime>();
 MenuService& menuService=startupObject<MenuService>();
 LiveServices live(runtime);
 SystemSettings settings;
-std::atomic<bool> station{}, ap{}, bt{}, linked{}, encrypted{}, hostStopped{}, notify{}, bleReady{}, bleDeinitPending{};
+std::atomic<bool> station{}, ap{}, bt{}, linked{}, encrypted{}, hostStopped{}, notify{}, bleReady{}, bleDeinitPending{}, bleMem{};
 ble_npl_event bleReadyEvent;
 std::atomic<int> advResult{-100}; // Last ble_gap_adv_start result; -100 = never advertised.
 // Pairing diagnostics; -1 = not seen since boot.
@@ -450,6 +450,7 @@ int bleStart() {
 #endif
         return rc;
     }
+    bleMem=true;  // from here NimBLE holds heap until nimble_port_deinit in bleStop
     ble_hs_cfg.sync_cb = onSync;
     ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
     ble_hs_cfg.sm_io_cap = BLE_HS_IO_NO_INPUT_OUTPUT;
@@ -477,6 +478,7 @@ int bleStart() {
     if(!result)result=ble_gatts_add_svcs(slidesBle.services());
 #endif
     if (result) { nimble_port_deinit();
+        bleMem=false;
 #ifdef PASSPORT_DEVICE
         bleCompanion.stop();
 #endif
@@ -506,6 +508,7 @@ int bleStop() {
     // Release it first so a restart cannot alias an event allocated by NimBLE.
     ble_npl_event_deinit(&bleReadyEvent);
     const int result=nimble_port_deinit();
+    bleMem=false;
     linked=encrypted=bleReady=false; connHandle=BLE_HS_CONN_HANDLE_NONE;
 #ifdef PASSPORT_DEVICE
     scanning=false;
@@ -1288,13 +1291,18 @@ extern "C" void app_main() {
 #else
         // 状态牌 and 随机转盘 are local, but while what is spoken goes to the cloud it needs the memory BLE holds.
         // The home page keeps the computer link too (users leave the badge there), pausing it only while it fetches.
-        if(((needsInternet(runtime.active())&&runtime.active()!=App::Home)||(runtime.active()==App::Home&&live.nativeOnline())||((speaksOnce(runtime.active())||speaksToo(runtime.active()))&&live.nativeBusy()))&&!live.macWaiting()&&bt&&!board::provisioning()&&bleCompanion.drained()){if(bleStop()==0)restoreBleAfterAudio=false;}
+        // Netease/Ximalaya need the memory BLE holds only while fetching over HTTPS or playing audio (their task
+        // raises nativeMemoryNeed); while a list is on screen or playback is paused they keep the computer link.
+        const App bleApp=runtime.active();
+        const bool mediaPage=bleApp==App::Netease||bleApp==App::Ximalaya;
+        if(((needsInternet(bleApp)&&bleApp!=App::Home&&!mediaPage)||(mediaPage&&live.nativeMemoryNeed())||(bleApp==App::Home&&live.nativeOnline())||((speaksOnce(bleApp)||speaksToo(bleApp))&&live.nativeBusy()))&&!live.macWaiting()&&bt&&!board::provisioning()&&bleCompanion.drained()){if(bleStop()==0)restoreBleAfterAudio=false;}
         if(bt&&!settings.bluetoothEnabled)bleStop();
         if(bleDeinitPending)bleStop();  // a stop that timed out: deinit once its host task has ended
         static int64_t nextBleStart=0;
         // 打开 Mac 程序 brings Bluetooth up on any page until the computer has answered.
-        const bool computerBle=(needsComputer(runtime.active())||runtime.active()==App::Home||(runtime.active()==App::Settings&&runtime.model.settingsPage==SettingsPage::Bluetooth)||live.macWaiting())&&!runtime.connected();
-        if((computerBle||runtime.active()==App::Slides||runtime.active()==App::Sonar)&&runtime.power(esp_timer_get_time()/1000000)==Power::Awake&&!bt&&live.nativeIdle()&&uiPreparedFor(runtime.active())&&settings.bluetoothEnabled&&esp_timer_get_time()>=nextBleStart){bleStart();nextBleStart=esp_timer_get_time()+5000000;restoreBleAfterAudio=false;}
+        const bool computerBle=(needsComputer(bleApp)||bleApp==App::Home||(bleApp==App::Settings&&runtime.model.settingsPage==SettingsPage::Bluetooth)||live.macWaiting()||(mediaPage&&!live.nativeMemoryNeed()&&live.nativeBusy()))&&!runtime.connected();
+        const bool blePageIdle=mediaPage?(live.nativeBusy()&&!live.nativeMemoryNeed()):live.nativeIdle();
+        if((computerBle||bleApp==App::Slides||bleApp==App::Sonar)&&runtime.power(esp_timer_get_time()/1000000)==Power::Awake&&!bt&&blePageIdle&&uiPreparedFor(bleApp)&&settings.bluetoothEnabled&&esp_timer_get_time()>=nextBleStart){bleStart();nextBleStart=esp_timer_get_time()+5000000;restoreBleAfterAudio=false;}
         wifiPortal.tick(ap,wifiPending);
         if(wifiPending){
             wifi_ap_record_t connected{};
@@ -1461,3 +1469,7 @@ extern "C" void app_main() {
         if (now!=last) { printState(); last=now; }
     }
 }
+
+// True while NimBLE/controller hold their heap (from nimble_port_init until nimble_port_deinit): the native
+// service waits for false before it starts HTTPS or the MP3 decoder on 网易云/喜马拉雅.
+extern "C" bool passport_ble_active(void) { return bleMem.load(); }

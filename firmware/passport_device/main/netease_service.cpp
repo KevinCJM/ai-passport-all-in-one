@@ -488,6 +488,9 @@ void NativeServices::netease() {
     s->lyricLine = 255;
     s->view = 0; s->state[0] = s->phase[0] = s->note[0] = 0; s->publishSeq = 0;
     s->lyrics.reset(new (std::nothrow) netease::Lyrics(s->lyricBuf, sizeof(s->lyricBuf)));
+    // HTTPS calls and the MP3 decoder need the heap Bluetooth holds: main stops BLE while this is set, and the
+    // page releases it once only a list or a paused player is on screen.
+    needMemory(true);
     loadCred(*this, *s);
     { NeMode mode{}; if (mediaLoad("ne_mode", mode)) s->shuffle = mode.shuffle != 0; }
     esp_http_client_handle_t client = nullptr;
@@ -772,6 +775,7 @@ void NativeServices::netease() {
             retries = 0;
             const uint32_t seqBefore = s->publishSeq;
             const char* op = action.operation;
+            if (strcmp(op, "shuffle") && strcmp(op, "back:tracks")) needMemory(true);
             if (!strcmp(op, "enter") || !strcmp(op, "refresh")) {
                 if (loggedIn()) showLists();
                 else { ensureQr(); loginState("打开网易云 App 扫一扫"); }
@@ -945,6 +949,9 @@ void NativeServices::netease() {
                 }
             }
         }
+        // Keep BLE's memory only while it is needed: QR login (polls HTTPS), a pending/playing stream. Lists and
+        // a paused player hand it back so the computer link reconnects.
+        needMemory(client != nullptr || s->view == 0 || (*s->songUrl && !s->paused && !s->ended));
         if (!client) continue;
         if (contentEnd > 0 && readTotal >= contentEnd) { finishTrack(); continue; }
         int count = 0;
@@ -1012,6 +1019,7 @@ void NativeServices::netease() {
         }
         stackFree_ = uxTaskGetStackHighWaterMark(nullptr);
     }
+    needMemory(false);
     if (!s->ended) saveBook(s->posBytes, s->pos);
     close();
     s->~NeSession();  // the arena is handed to the next service; release the parsed lyrics

@@ -413,6 +413,9 @@ void NativeServices::ximalaya() {
     // take a big heap block that the MP3 decoder would then miss.
     static_assert(sizeof(XmSession) <= kServiceSessionArena, "XmSession outgrew the service session arena");
     XmSession *const s = new (serviceSessionArena()) XmSession();
+    // HTTPS calls and the MP3 decoder need the heap Bluetooth holds: main stops BLE while this is set, and the
+    // page releases it once only a list or a paused player is on screen.
+    needMemory(true);
     loadCred(*this, *s);
     esp_http_client_handle_t client = nullptr;
     uint8_t bytes[1024];
@@ -684,6 +687,7 @@ void NativeServices::ximalaya() {
             retries = 0;
             qrAuto = 0;
             const char *op = action.operation;
+            if (strcmp(op, "back:tracks")) needMemory(true);
             if (!strcmp(op, "enter") || !strcmp(op, "refresh")) {
                 if (loggedIn()) {
                     s->albumBase = 0;
@@ -734,6 +738,7 @@ void NativeServices::ximalaya() {
                         if (s->albumBase > maxBase) s->albumBase = static_cast<uint16_t>(maxBase);
                     } else if (!s->albumCount) {
                         showAlbums();
+                        needMemory(client != nullptr || !loggedIn() || (*s->songUrl && !s->paused && !s->ended));
                         continue;
                     } else {
                         s->albumBase = 0;
@@ -890,6 +895,9 @@ void NativeServices::ximalaya() {
                 }
             }
         }
+        // Keep BLE's memory only while it is needed: QR login (polls HTTPS), a pending/playing stream. Lists and
+        // a paused player hand it back so the computer link reconnects.
+        needMemory(client != nullptr || !loggedIn() || (*s->songUrl && !s->paused && !s->ended));
         if (!client) continue;
         if (contentEnd > 0 && readTotal >= contentEnd) {
             finishTrack();
@@ -963,6 +971,7 @@ void NativeServices::ximalaya() {
         }
         stackFree_ = uxTaskGetStackHighWaterMark(nullptr);
     }
+    needMemory(false);
     if (!s->ended) saveBook(s->posBytes, s->pos);
     close();
 }

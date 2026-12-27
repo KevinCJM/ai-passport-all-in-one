@@ -1090,6 +1090,13 @@ bool LiveServices::nativeOnline()const{
     return false;
 #endif
 }
+bool LiveServices::nativeMemoryNeed()const{
+#ifdef PASSPORT_DEVICE
+    return native_&&native_->memoryNeed();
+#else
+    return false;
+#endif
+}
 bool LiveServices::stopAudio(){
 #ifdef PASSPORT_DEVICE
     if(native_&&!native_->idle()){native_->cancel(runtime_.generation()+1);return true;}
