@@ -35,7 +35,6 @@ void Model::action(App app, uint64_t now) {
             focusFinished = false;
         }
         break;
-    case App::Codex: if (!live) notify("Codex：等待你确认"); break;
     default: break;
     }
 }

@@ -41,6 +41,10 @@ inline const char* keyHint(App app,SettingsPage page,bool focusRunning,bool pair
     if(app==App::Torch)return "上下：亮度  |  确认：颜色";
     if(app==App::Qr)return "上下：切换  |  确认：提亮屏幕";
     if(app==App::Sonar)return "上下：选设备  |  确认：雷达 / 列表  |  长按上下：有 / 未标识  |  长按确认：返回";
+    // 网易云 tab: 0 the QR login, 1 playlists, 2 tracks, 3 the player.
+    if(app==App::Netease)return tab==3?"上下：音量  |  长按上下：切歌  |  确认：暂停  |  长按确认：返回":tab==2?"上下：选歌  |  确认：播放  |  长按确认：返回":tab==1?"上下：选歌单  |  确认：打开  |  长按确认：返回":"长按确认：返回";
+    // 喜马拉雅 tab: 0 the QR login, 1 albums, 2 tracks, 3 the player.
+    if(app==App::Ximalaya)return tab==3?"上下：音量  |  长按上下：切歌  |  确认：暂停  |  长按确认：返回":tab==2?"上下：选曲  |  确认：播放  |  长按确认：返回":tab==1?"上下：选专辑  |  确认：打开  |  长按确认：返回":"长按确认：返回";
     if(app==App::Rate&&(tab%4||!error))return tab%4?spoken[tab%4]:"上下：选择 | 确认：刷新 | 长按上：说话添加 | 长按下：删除";
     if(app==App::News&&!error)return "上下：翻看 / 切换  |  确认：刷新";
     if(app==App::History&&!error)return "上下：切换  |  确认：刷新";
@@ -66,6 +70,8 @@ inline const char* keyHint(App app,SettingsPage page,bool focusRunning,bool pair
         "上下：选择  |  确认：进入  |  长按确认：返回","确认：记今天开始 / 结束  |  长按上：看记录","上下：选择  |  长按下：删除  |  长按确认：返回",
         "上下：选择  |  确认：修改  |  长按下：删除","长按下：确认删除  |  其他键：取消","确认：结束并记录  |  长按确认：放弃","正在识别，请稍候",
         "上下：选择  |  确认：修改  |  长按确认：返回","确认：记一次  |  长按上：看记录  |  长按下：删除"};return hints[tab%11];}
+    // WorkBuddy 伴生控制台: the page carries its own state; the footer only summarises the common keys.
+    if(app==App::WorkBuddy)return "上下：切换 / 选择  |  确认：执行";
     // 语音计算器 tab: 0 ready, 1 listening, 2 recognising.
     // 摩斯电码 tab: 0 听码 asking, 1 an answer on show, 2 发报, 3 码表, 4 翻译, 5 设置.
     if(app==App::Morse){static const char* const hints[]{"上下：选择  |  确认：作答  |  长按上下：换页","任意键：下一题","上：点  |  下：划  |  确认：判定 / 提示  |  长按上下：换页",
@@ -103,17 +109,13 @@ inline const char* keyHint(App app,SettingsPage page,bool focusRunning,bool pair
     if(app==App::Book)return "上：上一页  |  下：下一页  |  长按上：字变大  |  长按下：字变小  |  长按确认：返回";
     if(app==App::Score){static const char* const hints[]{"上：红方 +1  |  下：蓝方 +1  |  长按上/下：换赛制","上：红方 +1 | 下：蓝方 +1 | 确认：撤销 | 长按下：重开","再长按下：清零重开  |  其他键：取消",
     "上/下：选人  |  确认：+1  |  长按上/下：换赛制","上/下：选人 | 确认：+1 | 长按上：撤销 | 长按下：重开"};return hints[tab%5];}
-    // AI 控制器; alt: a tool's conversations.
-    if(app==App::Codex&&!loading&&!error)return alt?"上下：选择 | 确认：打开并说话 | 长按下：全部已读":"上下：选择 | 确认：看对话 | 长按下：全部已读";
-    // tab: 0 the list, 1 a message open, 2 none yet.
-    if(app==App::Feishu&&!loading&&!error){static const char* const hints[]{"上下：选择 | 确认：查看 | 长按上：电脑打开飞书 | 长按下：提醒方式","上下：上一条/下一条 | 确认：朗读 | 长按确认：返回列表","长按上：电脑打开飞书 | 长按下：提醒方式 | 长按确认：返回"};return hints[tab%3];}
     if(app==App::Wheel){static const char* const hints[]{"上下：换模式  |  确认：转  |  长按上：说话添加  |  长按下：删除模式","确认：结束并添加  |  长按确认：放弃","正在识别，请稍候","再长按下：删除这个模式  |  其他键：取消"};return hints[tab%4];}
     if(app==App::Alert)return "上下：切换  |  长按确认：退出";
     if(loading)return "长按确认：返回";
     if(error)return "确认：重试  |  长按确认：返回";
     // tab: 0 ready, 1 listening, 2 recognising.
-    // 语音输入; alt: opened on an AI 控制器 conversation.
-    if(app==App::Dictation){static const char* const hints[]{"确认：说话  |  上：回车  |  下：删除整行  |  长按确认：返回","确认：结束并输入  |  长按确认：放弃","正在识别，请稍候"};return alt&&tab%3==0?"确认：说话  |  上：发送  |  下：删除  |  长按确认：回到对话":hints[tab%3];}
+    // 语音输入; alt: a computer conversation.
+    if(app==App::Dictation){static const char* const hints[]{"确认：说话  |  上：回车  |  下：删除整行  |  长按确认：返回","确认：结束并输入  |  长按确认：放弃","正在识别，请稍候"};return hints[tab%3];}
     // alt: 选台 is open, tab 1 the stations, 2 the regions.
     if(app==App::Radio&&alt)return tab==2?"上下：选择  |  确认：看这个地区的电台  |  长按确认：回电台列表":"上下：选择  |  确认：播放/换地区  |  长按确认：回播放器";
     if(app==App::Radio)return "上下：音量  |  长按上：选台  |  长按下：定时关闭  |  确认：播放/停止  |  长按确认：返回";

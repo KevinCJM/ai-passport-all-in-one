@@ -13,6 +13,7 @@
 #include "portal_protocol.hpp"
 #include "ble_companion.hpp"
 #include "ble_slides.hpp"
+#include "workbuddy_link.hpp"
 #include "esp_app_desc.h"
 #include "esp_sleep.h"
 #endif
@@ -794,7 +795,7 @@ int execute(const char* name) {
     if(previous==App::Settings&&settingsPageBefore==SettingsPage::Wifi&&!strcmp(name,"back")&&board::provisioning()){closePortalAt=0;setAp(false);if(!station&&*settings.wifiSsid)stationConnect(true);}
 #endif
     // Long Confirm in the podcast player only goes back to its list; the page and its task stay.
-    const bool leavingAudio=!strcmp(name,"back") && profile(previous).audio && !(previous==App::Podcast&&runtime.model.podcastPlayer)&&!(previous==App::Radio&&runtime.model.radioList);
+    const bool leavingAudio=!strcmp(name,"back") && profile(previous).audio && !(previous==App::Podcast&&runtime.model.podcastPlayer)&&!(previous==App::Radio&&runtime.model.radioList)&&!(previous==App::Ximalaya&&runtime.model.page.ximalaya.view>=2);
     const bool enteringAudio=!strcmp(name,"ok") && previous==App::Menu && profile(runtime.selectedApp()).audio && runtime.selectedApp()!=App::Dictation;
     // 语音输入: Confirm starts and ends speaking; on the error screen it reconnects instead (LiveServices).
     if(previous==App::Dictation && !strcmp(name,"ok") && runtime.model.livePhase!=LivePhase::Error) return dictationBle.toggle(runtime.generation());
@@ -820,6 +821,10 @@ int execute(const char* name) {
     if (previous==App::Podcast&&!strcmp(name,"ap_on")) {runtime.podcastEpisodes(now);return 0;}
     if (previous==App::Radio&&!strcmp(name,"ap_on")) {runtime.radioStations(now);return 0;}
     if ((previous==App::Radio||previous==App::Podcast)&&!strcmp(name,"settings")) {runtime.stepMediaTimer(now);return 0;}
+    // 网易云: long Up/Down switch track in the player; elsewhere long Up goes up a level (Runtime::longKey).
+    if (previous==App::Netease&&(!strcmp(name,"ap_on")||!strcmp(name,"settings"))) {runtime.longKey(!strcmp(name,"ap_on"),now);return 0;}
+    // 喜马拉雅: long Up/Down switch track in the player; elsewhere long Up goes up a level (Runtime::longKey).
+    if (previous==App::Ximalaya&&(!strcmp(name,"ap_on")||!strcmp(name,"settings"))) {runtime.longKey(!strcmp(name,"ap_on"),now);return 0;}
     // The word page grades with them: long Up = known, long Down = not known.
     if (previous==App::Words&&(!strcmp(name,"ap_on")||!strcmp(name,"settings"))) {runtime.gradeWord(!strcmp(name,"ap_on"),now);return 0;}
     // The PPT page: long Up = black screen, long Down = end show.
@@ -842,24 +847,28 @@ int execute(const char* name) {
     if (previous==App::Stock&&!strcmp(name,"settings")) {runtime.wake(now);live.dropStock();return 0;}
     // 离座锁屏: a long Up calibrates the at-desk signal, a long Down locks the computer now.
     if (previous==App::Guard&&(!strcmp(name,"ap_on")||!strcmp(name,"settings"))) {runtime.wake(now);live.guardCommand(!strcmp(name,"ap_on"));return 0;}
-    if (previous==App::Feishu&&(!strcmp(name,"ap_on")||!strcmp(name,"settings"))) {runtime.wake(now);live.feishuCommand(!strcmp(name,"ap_on"));return 0;}
     // 语音指令: a long Down confirms the delete 小智 asked for.
 #ifdef PASSPORT_DEVICE
     if (previous==App::Voice&&!strcmp(name,"settings")) {runtime.wake(now);live.confirmDrop();return 0;}
 #endif
-    // AI 控制器: a long Down marks every reply read.
-    if (previous==App::Codex&&!strcmp(name,"settings")) {runtime.wake(now);live.aiReadAll();return 0;}
     // 中英翻译: a long Up reads the translation aloud.
     if (previous==App::Translate&&!strcmp(name,"ap_on")) {runtime.wake(now);live.say();return 0;}
     // Long presses: the menu turns a page, the calendar steps a month, the sonar switches its filter,
     // the WiFi toolbox and the sound page change tab, the motion monitor turns its alarm on or off.
     // 白噪音 sets the volume with them, 闹钟 the hour; 语音笔记 deletes the open note with a long Down; 状态牌 switches 常亮;
     // 摩斯电码 changes tab.
-    if ((previous==App::Menu||previous==App::Calendar||previous==App::Sonar||previous==App::Wifi||previous==App::Sound||previous==App::Motion||previous==App::Noise||previous==App::Alarm||previous==App::Memo||previous==App::Status||previous==App::Wheel||previous==App::Todo||previous==App::Ledger||previous==App::Calc||previous==App::Rate||previous==App::Countdown||previous==App::Walkie||previous==App::Score||previous==App::Book||previous==App::Health||previous==App::Train||previous==App::Morse)&&(!strcmp(name,"ap_on")||!strcmp(name,"settings"))) {
+    if ((previous==App::Menu||previous==App::Calendar||previous==App::Sonar||previous==App::Wifi||previous==App::Sound||previous==App::Motion||previous==App::Noise||previous==App::Alarm||previous==App::Memo||previous==App::Status||previous==App::Wheel||previous==App::Todo||previous==App::Ledger||previous==App::Calc||previous==App::Rate||previous==App::Countdown||previous==App::Walkie||previous==App::Score||previous==App::Book||previous==App::Health||previous==App::Train||previous==App::Morse||previous==App::WorkBuddy)&&(!strcmp(name,"ap_on")||!strcmp(name,"settings"))) {
         runtime.longKey(!strcmp(name,"ap_on"),now);
 #ifdef PASSPORT_DEVICE
         if(previous==App::Noise&&!board::setVolume(runtime.model.volume)){runtime.model.volume=board::volume();return -10;}
 #endif
+        // WorkBuddy 伴生控制台: a long Up on its three main views enters WiFi setup, like the reference firmware's manual.
+        if(previous==App::WorkBuddy&&!strcmp(name,"ap_on")&&runtime.model.page.wb.view<=2){
+#ifdef PASSPORT_DEVICE
+            runtime.key(Key::OpenSettings,now);runtime.model.settingsPage=SettingsPage::Wifi;board::setBrightness(settings.brightness);
+#endif
+            return setAp(true);
+        }
         return 0;
     }
     if (!strcmp(name,"up")) runtime.key(Key::Up,now);
@@ -893,7 +902,9 @@ int execute(const char* name) {
     else if (!strcmp(name,"usb_disconnect")) { runtime.connection(false,now);pppLink.linkLost();return 0; }
     else if (!strcmp(name,"ap_on")) {
 #ifdef PASSPORT_DEVICE
-        if(previous!=App::Home&&previous!=App::Menu&&previous!=App::Settings)return -4;
+        // WorkBuddy 伴生控制台: only its three main views take a long Up to WiFi setup; the approval page uses it to scroll.
+        if(previous==App::WorkBuddy&&runtime.model.page.wb.view>2)return 0;
+        if(previous!=App::Home&&previous!=App::Menu&&previous!=App::Settings&&previous!=App::WorkBuddy)return -4;
         runtime.key(Key::OpenSettings,now);runtime.model.settingsPage=SettingsPage::Wifi;board::setBrightness(settings.brightness);
 #endif
         return setAp(true);
@@ -930,7 +941,7 @@ int execute(const char* name) {
             if(!board::setBrightness(page==SettingsPage::Brightness?runtime.model.settingsValue:settings.brightness))return -10;
             if(runtime.model.volume!=volumeBefore&&!board::setVolume(runtime.model.volume)){runtime.model.volume=volumeBefore;strcpy(runtime.model.lastNotice,"保存失败，请重试");return -10;}
         }
-        if((previous==App::Chat||previous==App::Radio||previous==App::Podcast||previous==App::Walkie)&&(!strcmp(name,"up")||!strcmp(name,"down"))&&!board::setVolume(runtime.model.volume)){runtime.model.volume=board::volume();return -10;}
+        if((previous==App::Chat||previous==App::Radio||previous==App::Podcast||previous==App::Walkie||(previous==App::Netease&&runtime.model.page.netease.view==3)||(previous==App::Ximalaya&&runtime.model.page.ximalaya.view==3))&&(!strcmp(name,"up")||!strcmp(name,"down"))&&!board::setVolume(runtime.model.volume)){runtime.model.volume=board::volume();return -10;}
         if(previous==App::Slides&&(!strcmp(name,"up")||!strcmp(name,"down")||!strcmp(name,"ok"))){runtime.model.slidesFailed=!sendSlideKey(runtime.model.slidesLast);if(runtime.model.slidesFailed)return -7;}
 #endif
         if(!strcmp(name,"ok")) live.action(Key::Confirm);
@@ -1016,6 +1027,8 @@ extern "C" void app_main() {
     commands=xQueueCreate(16,sizeof(Command)); configASSERT(commands);
     #ifdef PASSPORT_DEVICE
     wifiInit(); if(*settings.wifiSsid)stationConnect(true);
+    // WorkBuddy 伴生控制台: TCP 8266 / UDP 8267 (the PC's wb_app.py connects to the badge); runs whenever WiFi is up.
+    workbuddyStart();
     #else
     xTaskCreate(consoleTask,"sim_console",3072,nullptr,3,nullptr);
     #endif
@@ -1182,6 +1195,9 @@ extern "C" void app_main() {
     uint64_t last = 0;
     int64_t lastEmotion = 0;
     bool previousLink = false;
+#ifdef PASSPORT_DEVICE
+    bool wbUp = false;  // whether the WorkBuddy link task was told the station has an IPv4 address
+#endif
     auto previousPower = runtime.power(0);
     int64_t loopAt=0;
     for (;;) {
@@ -1272,7 +1288,7 @@ extern "C" void app_main() {
 #else
         // 状态牌 and 随机转盘 are local, but while what is spoken goes to the cloud it needs the memory BLE holds.
         // The home page keeps the computer link too (users leave the badge there), pausing it only while it fetches.
-        if(((needsInternet(runtime.active())&&runtime.active()!=App::Home)||(runtime.active()==App::Home&&live.nativeOnline())||((speaksOnce(runtime.active())||speaksToo(runtime.active())||runtime.active()==App::Feishu)&&live.nativeBusy()))&&!live.macWaiting()&&bt&&!board::provisioning()&&bleCompanion.drained()){if(bleStop()==0)restoreBleAfterAudio=false;}
+        if(((needsInternet(runtime.active())&&runtime.active()!=App::Home)||(runtime.active()==App::Home&&live.nativeOnline())||((speaksOnce(runtime.active())||speaksToo(runtime.active()))&&live.nativeBusy()))&&!live.macWaiting()&&bt&&!board::provisioning()&&bleCompanion.drained()){if(bleStop()==0)restoreBleAfterAudio=false;}
         if(bt&&!settings.bluetoothEnabled)bleStop();
         if(bleDeinitPending)bleStop();  // a stop that timed out: deinit once its host task has ended
         static int64_t nextBleStart=0;
@@ -1316,6 +1332,7 @@ extern "C" void app_main() {
         }
         if(closePortalAt&&esp_timer_get_time()>closePortalAt){setAp(false);if(runtime.active()==App::Settings&&runtime.model.settingsPage==SettingsPage::Wifi)runtime.key(Key::Back,esp_timer_get_time()/1000000);dirty=true;}
         runtime.model.wifiConnected=station;runtime.model.wifiSetup=board::provisioning();runtime.model.pppConnected=pppLink.up();
+        {const bool up=station&&wifiInitialized;if(up!=wbUp){wbUp=up;workbuddyNetwork(up);dirty=true;}}
         board::pollBattery();const auto battery=board::battery();
         if(runtime.model.batteryKnown!=battery.known||runtime.model.batteryPercent!=battery.percent){runtime.model.batteryKnown=battery.known;runtime.model.batteryPercent=battery.percent;dirty=true;}
         static int64_t signalAt=0;
@@ -1384,7 +1401,7 @@ extern "C" void app_main() {
                 const time_t clock=time(nullptr);time_t next=runtime.model.clockValid?nextAlarm(runtime.model.alarms,clock):0;
                 const time_t todo=runtime.model.todoNextAt;if(runtime.model.clockValid&&todo>clock&&(!next||todo<next))next=todo;
                 board::wakeAfter(next?static_cast<uint32_t>(std::max<time_t>(1,next-clock>600?next-clock-300:next-clock)):0);
-                if(wifiInitialized&&!sleepWifiStopped){wifiRetryBudget=0;wifiRetryAt=0;esp_wifi_stop();sleepWifiStopped=true;}
+                if(wifiInitialized&&!sleepWifiStopped){wifiRetryBudget=0;wifiRetryAt=0;esp_wifi_stop();sleepWifiStopped=true;wbUp=false;workbuddyNetwork(false);}
                 board::power(2);
             }
         }else{

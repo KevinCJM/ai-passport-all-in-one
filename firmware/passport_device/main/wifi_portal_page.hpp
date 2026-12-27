@@ -35,7 +35,7 @@ inline constexpr char page[]=R"PORTAL(<!doctype html>
 <p class="note">图片和文字只保存在这台 Passport，不上传到其他服务器。</p>
 </div>
 <div id="bt-panel" role="tabpanel" aria-labelledby="tab-bt" hidden>
-<h1>蓝牙</h1><p class="muted">拔线后，语音输入、AI 额度和电脑状态通过蓝牙连接电脑助手。首次配对请在电脑助手中完成。</p>
+<h1>蓝牙</h1><p class="muted">拔线后，语音输入和电脑状态通过蓝牙连接电脑助手。首次配对请在电脑助手中完成。</p>
 <div class="card"><div class="row"><div><strong id="bt-name">AI Passport</strong><br><small id="bt-state">正在读取…</small></div><label class="switch"><input type="checkbox" id="bt-enabled" disabled>启用蓝牙</label></div></div>
 <div id="bt-feedback" class="feedback" role="status" aria-live="polite" hidden><span class="spinner" id="bt-spinner" hidden aria-hidden="true"></span><span id="bt-message"></span></div>
 </div>

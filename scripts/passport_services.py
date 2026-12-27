@@ -21,15 +21,13 @@ import psutil
 from passport_audio import AudioBridge,MediaPlayer
 from passport_xiaozhi import XiaoZhi
 from passport_dictation import BluetoothDictation,paste
-from passport_ai_sessions import AISessions,TOOLS as AI_TOOLS
 from passport_guard import Guard
 from passport_ledger import Ledger
 from passport_health import Health
 from passport_books import Books
 from passport_mac_open import MacOpener
-from passport_feishu import Feishu,BUNDLE as FEISHU_BUNDLE
 from passport_computer_link import LinkBusy
-from passport_paths import live_data, user_data, helper, codex_command, PACKAGED, RESOURCES, ffmpeg
+from passport_paths import live_data, user_data, helper, PACKAGED, RESOURCES, ffmpeg
 
 ROOT=Path(__file__).resolve().parents[1]
 DATA=live_data()
@@ -52,200 +50,11 @@ def private_write(path,data):
     temporary.replace(path)
 
 
-class CodexReader:
-    """Documented read-only JSON-RPC methods; no threads are resumed/started."""
-    def __init__(self):
-        self.process=None; self.sequence=0; self.pending={}; self.lock=threading.Lock();self.cached=None;self.cached_at=0
-
-    def start(self):
-        if self.process and self.process.poll() is None: return
-        # A separate reader must not treat notLoaded as completed or running.
-        self.process=subprocess.Popen([*codex_command(),'app-server','--stdio'],
-            stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,bufsize=1)
-        def read():
-            for line in self.process.stdout:
-                try: item=json.loads(line)
-                except ValueError: continue
-                if 'id' in item:
-                    with self.lock: target=self.pending.get(item['id'])
-                    if target: target.put(item)
-        threading.Thread(target=read,daemon=True).start()
-        self.rpc('initialize',{'clientInfo':{'name':'passport_readonly','version':'1.0'},
-                              'capabilities':{'experimentalApi':True,'explicitGatewayOauth':True}})
-        self.process.stdin.write('{"method":"initialized"}\n'); self.process.stdin.flush()
-
-    def rpc(self,method,params=None):
-        if method not in ('initialize','account/rateLimits/read','thread/list'): raise ValueError('read-only methods only')
-        with self.lock:
-            self.sequence+=1; identity=self.sequence; target=queue.Queue(1); self.pending[identity]=target
-        item={'id':identity,'method':method}
-        if params is not None: item['params']=params
-        try:
-            self.process.stdin.write(json.dumps(item)+'\n'); self.process.stdin.flush()
-            response=target.get(timeout=20)
-            if 'error' in response: raise RuntimeError('Codex read endpoint unavailable')
-            return response['result']
-        finally:
-            with self.lock: self.pending.pop(identity,None)
-
-    def snapshot(self):
-        if self.cached is not None and time.monotonic()-self.cached_at<10:return dict(self.cached)
-        self.start()
-        limits=self.rpc('account/rateLimits/read')
-        recent=self.rpc('thread/list',{'limit':12,'sortKey':'updated_at','useStateDbOnly':True,
-            'sourceKinds':['cli','vscode','appServer','unknown']})
-        buckets=limits.get('rateLimitsByLimitId') or {'codex':limits.get('rateLimits')}
-        windows=[]
-        for bucket,info in buckets.items():
-            if not info: continue
-            for name in ('primary','secondary'):
-                window=info.get(name)
-                if window and window.get('usedPercent') is not None:
-                    windows.append(dict(window,bucket=bucket))
-        tasks=[dict({'id':t['id'],'title':(t.get('name') or t.get('preview') or '未命名任务')[:80],
-                'status':t.get('status',{}).get('type','unknown'),'updated':t.get('updatedAt')},**self.event_status(t.get('path')))
-               for t in recent.get('data',[])]
-        self.cached={'windows':windows,'tasks':tasks,'source':'Codex app-server read-only'};self.cached_at=time.monotonic()
-        return dict(self.cached)
-
-    @staticmethod
-    def event_status(value):
-        # Only event metadata from app-server's own rollout paths is retained.
-        if not value: return {}
-        path=Path(value).resolve(); home=Path.home()/'.codex'
-        if not any(path.is_relative_to(home/name) for name in ('sessions','archived_sessions')): return {}
-        try:
-            with path.open('rb') as source:
-                source.seek(0,2); source.seek(max(0,source.tell()-300000)); lines=source.read(300000).splitlines()
-            result={}
-            for line in lines:
-                try: item=json.loads(line)
-                except ValueError: continue
-                event=item.get('payload',{}); kind=event.get('type')
-                if item.get('type')=='event_msg' and kind in ('task_started','task_complete','turn_aborted'):
-                    result={'event':kind,'event_at':item.get('timestamp'),'event_id':event.get('turn_id') or item.get('timestamp'),
-                            'observed_status':{'task_started':'running','task_complete':'completed','turn_aborted':'aborted'}[kind]}
-            return result
-        except (OSError,ValueError): return {}
-
-    def close(self):
-        if self.process and self.process.poll() is None:
-            self.process.terminate()
-            try: self.process.wait(3)
-            except subprocess.TimeoutExpired: self.process.kill(); self.process.wait()
-        self.process=None
-
-
-CLAUDE_LIMITS=Path.home()/'.claude/passport-rate-limits.json'
-def claude_usage():
-    """Claude Code plan limits, read with its own login (Mac keychain; on Windows its credentials file); the token is
-    never refreshed or kept."""
-    if sys.platform=='win32':raw=(Path.home()/'.claude/.credentials.json').read_text()
-    else:raw=subprocess.run(['security','find-generic-password','-s','Claude Code-credentials','-w'],capture_output=True,text=True,timeout=10,check=True).stdout
-    request=urllib.request.Request('https://api.anthropic.com/api/oauth/usage',headers={
-        'Authorization':'Bearer '+json.loads(raw)['claudeAiOauth']['accessToken'],'anthropic-beta':'oauth-2025-04-20'})
-    # System proxy settings apply: this endpoint may need the same route Claude Code itself uses.
-    with urllib.request.urlopen(request,timeout=8) as response: data=json.loads(response.read(200_000))
-    windows=[]
-    for name,minutes in (('five_hour',300),('seven_day',10080)):
-        window=data.get(name) or {}
-        if window.get('utilization') is None: continue
-        resets=window.get('resets_at')
-        windows.append({'usedPercent':window['utilization'],'windowDurationMins':minutes,
-                        'resetsAt':int(datetime.fromisoformat(resets).timestamp()) if resets else 0})
-    return {'windows':windows,'source':'Claude usage read-only'}
-
-
-def iso_epoch(value):
-    return int(datetime.fromisoformat(value.replace('Z','+00:00')).timestamp()) if value else 0
-
-
-def cursor_usage():
-    """Cursor's included usage for the current period, read with the editor's own login (its state.vscdb) from the
-    dashboard endpoint the usage page uses; the token is never refreshed or kept. Two rows: the whole plan, then the
-    API-priced models. usage-summary still answers, but it keeps the old monthly pool at 0% used."""
-    import base64,sqlite3
-    base=Path(os.environ.get('APPDATA',''))/'Cursor' if sys.platform=='win32' else Path.home()/'Library/Application Support/Cursor'
-    with sqlite3.connect(f"file:{base/'User/globalStorage/state.vscdb'}?mode=ro",uri=True,timeout=2) as db:
-        row=db.execute("select value from ItemTable where key='cursorAuth/accessToken'").fetchone()
-    if not row:raise FileNotFoundError('Cursor not signed in')
-    token=row[0];claims=token.split('.')[1];claims=json.loads(base64.urlsafe_b64decode(claims+'='*(-len(claims)%4)))
-    user=claims['sub'].split('|')[-1]
-    request=urllib.request.Request('https://cursor.com/api/dashboard/get-current-period-usage',data=b'{}',headers={'Cookie':f'WorkosCursorSessionToken={user}%3A%3A{token}',
-        'Content-Type':'application/json','User-Agent':'Mozilla/5.0','Origin':'https://cursor.com','Referer':'https://cursor.com/dashboard'})
-    with urllib.request.urlopen(request,timeout=8) as response:data=json.loads(response.read(200_000))
-    plan=data.get('planUsage') or {}
-    def seconds(value):
-        if isinstance(value,str) and value.isdigit():value=int(value)
-        if isinstance(value,(int,float)):return int(value//1000) if value>10**11 else int(value)
-        return iso_epoch(value) if isinstance(value,str) else 0
-    start,end=seconds(data.get('billingCycleStart')),seconds(data.get('billingCycleEnd'))
-    minutes=max(1,(end-start)//60) if end>start else 10080
-    return {'windows':[{'usedPercent':plan[key],'windowDurationMins':minutes,'resetsAt':end} for key in ('totalPercentUsed','apiPercentUsed') if isinstance(plan.get(key),(int,float))],
-            'source':'Cursor current-period usage read-only'}
-
-
-def opencode_usage():
-    """OpenCode Go's limits (5 hours, week, month) with the key OpenCode saved; two rows: the 5 hours, then whichever
-    of the week and the month is further used."""
-    key=json.loads((Path.home()/'.local/share/opencode/auth.json').read_text())['opencode-go']['key']
-    request=urllib.request.Request('https://opencode.ai/zen/go/v1/usage',headers={'Authorization':'Bearer '+key,'User-Agent':'AI-Passport/1.0'})
-    with urllib.request.urlopen(request,timeout=8) as response:usage=json.loads(response.read(200_000))['usage']
-    row=lambda name,minutes:{'usedPercent':usage[name]['percent'],'windowDurationMins':minutes,'resetsAt':iso_epoch(usage[name].get('resetsAt'))}
-    longer=max((row('weekly',10080),row('monthly',43200)),key=lambda w:w['usedPercent'])
-    return {'windows':[row('rolling',300),longer],'source':'OpenCode Go usage read-only'}
-
-
-def gemini_usage():
-    """Gemini's limits in Antigravity (the agy CLI's login, Mac keychain). The token lasts an hour and only agy refreshes
-    it, so an expired one is renewed by running `agy models`, which writes the new token back. Three
-    rows: Pro (Gemini 4 Argon), Flash, then third-party (Claude/GPT). If Pro has no allocation in the active tier
-    or is exhausted, it reports 100% used (0% remaining)."""
-    import base64
-    if sys.platform=='win32':raise FileNotFoundError('Gemini usage is read on the Mac only')
-    def read():
-        raw=subprocess.run(['security','find-generic-password','-s','gemini','-a','antigravity','-w'],capture_output=True,text=True,timeout=10,check=True).stdout.strip()
-        return json.loads(base64.b64decode(raw.split(':',1)[1]))['token']
-    token=read()
-    expiry=token.get('expiry')
-    if expiry and datetime.fromisoformat(expiry).timestamp()<time.time()+60:
-        agy=shutil.which('agy') or str(Path.home()/'.local/bin/agy')  # launchd's PATH lacks ~/.local/bin
-        subprocess.run([agy,'models'],stdin=subprocess.DEVNULL,capture_output=True,timeout=30,check=True);token=read()
-    token=token['access_token']
-    # The API answers only the Antigravity client: a plain Python request is refused with 403.
-    request=urllib.request.Request('https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels',data=b'{}',headers={
-        'Authorization':'Bearer '+token,'Content-Type':'application/json','User-Agent':'antigravity/1.4.10'})
-    with urllib.request.urlopen(request,timeout=8) as response:models=json.loads(response.read(2_000_000))['models']
-    families={'pro':[],'flash':[],'third_party':[]}
-    for name,model in models.items():
-        info=model.get('quotaInfo') or {}; fraction=info.get('remainingFraction')
-        if 'image' in name or not isinstance(fraction,(int,float)):continue
-        if '4' in name or 'argon' in name:
-            families['pro'].append((fraction,iso_epoch(info.get('resetTime'))))
-        elif name.startswith('gemini-'):
-            families['flash'].append((fraction,iso_epoch(info.get('resetTime'))))
-        elif name.startswith(('claude-','gpt-')):
-            families['third_party'].append((fraction,iso_epoch(info.get('resetTime'))))
-    windows=[]
-    # Row 0: Pro; if the user's tier has no active pro pool, reports 100% used (0% remaining).
-    if families['pro']:
-        fraction,resets=min(families['pro'])
-        windows.append({'usedPercent':round((1-fraction)*100,1),'windowDurationMins':300,'resetsAt':resets})
-    else:
-        windows.append({'usedPercent':100.0,'windowDurationMins':300,'resetsAt':0})
-    if families['flash']:
-        fraction,resets=min(families['flash'])
-        windows.append({'usedPercent':round((1-fraction)*100,1),'windowDurationMins':300,'resetsAt':resets})
-    if families['third_party']:
-        fraction,resets=min(families['third_party'])
-        windows.append({'usedPercent':round((1-fraction)*100,1),'windowDurationMins':300,'resetsAt':resets})
-    return {'windows':windows,'source':'Antigravity Gemini quota read-only'}
-
 class Services:
     def __init__(self,simulator):
         self.sim=simulator; self.stop=threading.Event(); self.jobs=queue.Queue(4)
-        self.metrics=[]; self.details={}; self.codex=CodexReader(); self.active=None
-        self.previous_net=(time.monotonic(),psutil.net_io_counters()); self.previous_tasks={}; self.seen_completions=set(); self.claude=(0,None,0);self.usage_cache={}
+        self.metrics=[]; self.details={}; self.active=None
+        self.previous_net=(time.monotonic(),psutil.net_io_counters()); self.previous_tasks={}
         self.audio=AudioBridge(); self.cloud=None; self.media=MediaPlayer(self.audio,HTTP); self.current_request=None
         self.requested_context=None
         self.dictation_ble=BluetoothDictation(self)
@@ -262,11 +71,7 @@ class Services:
         DATA.mkdir(parents=True,exist_ok=True); DATA.chmod(0o700)
         self.settings={'ip_location_allowed':False}
         if (DATA/'settings.json').exists(): self.settings.update(json.loads((DATA/'settings.json').read_text()))
-        self.feishu=Feishu(self.settings,self.save_settings)
-        self.ai=AISessions(DATA/'ai-read.json',self.type_line)
-        if sys.platform=='darwin':threading.Thread(target=self.ai.watch,daemon=True).start()
         threading.Thread(target=self.run,daemon=True).start()
-        if sys.platform=='darwin':threading.Thread(target=self.feishu_loop,daemon=True).start()
         threading.Thread(target=self.heartbeat,daemon=True).start()
 
     def heartbeat(self):
@@ -307,11 +112,7 @@ class Services:
         """打开 Mac 程序: whatever page the badge shows by now, it gets the note for its request."""
         verb,_,rest=item['operation'].partition(':')
         try:
-            if verb=='aigo':
-                # AI 控制器: "aigo:<row>:<id8>" brings that conversation up, its input focused.
-                row,_,prefix=rest.partition(':')
-                note=self.ai.open(AI_TOOLS[int(row)],prefix) if row.isdigit() and int(row)<len(AI_TOOLS) else '对话不存在'
-            else:note=self.mac.open(rest)
+            note=self.mac.open(rest)
         except Exception as error:note='Mac 打开失败';self.details['mac_open_error']=type(error).__name__
         self.details['mac_open']=self.mac.history
         try:self.post({'mac':note,'request':item['request']})
@@ -330,37 +131,6 @@ class Services:
         req=urllib.request.Request(guest+'/service',data=raw,headers=dict({'Content-Type':'application/json'},**getattr(self.sim,'headers',{})))
         with HTTP.open(req,timeout=5) as response: return json.load(response)
 
-    def feishu_loop(self):
-        """飞书提醒: every 2 s, new Feishu banners go to the badge on any page (it shows the alert in its footer); the
-        飞书 page reloads itself when told."""
-        while not self.stop.wait(2):
-            alert,new=self.feishu.poll()
-            if not new:continue
-            shown=self.sim.snapshot().get('app')==49
-            if not alert and not shown:continue
-            note={'alert':bool(alert),'today':self.feishu.today()}
-            if alert:note.update({'from':alert['from'],'text':alert['text'],'vip':alert['vip']})
-            try:self.post({'feishu':note})
-            except Exception:pass
-
-    def feishu_test(self):
-        """The settings page's 发一条测试提醒: an alert on the badge, and the message in its 飞书提醒 list."""
-        item=self.feishu.test()
-        self.post({'feishu':{'alert':True,'from':item['from'],'text':item['text'],'vip':False,'today':self.feishu.today()}})
-        return {'sent':True}
-
-    def feishu_page(self,op):
-        """The 飞书提醒 page: a long Down steps the alert mode, a long Up brings the Feishu app forward on the computer."""
-        note=''
-        if self.feishu.last is None:self.feishu.poll()  # before the loop's first read (and on Windows: the reason)
-        if op=='mode':
-            mode=(self.feishu.config()['mode']+1)%3;self.feishu.configure(mode=mode);note=('全部提醒','只提醒特别关注','已关闭提醒')[mode]
-        elif op=='open':
-            opened=sys.platform=='darwin' and subprocess.run(['open','-b',FEISHU_BUNDLE],capture_output=True,timeout=8).returncode==0
-            note='已在电脑上打开飞书' if opened else '电脑上没有找到飞书'
-        page=self.feishu.page(note)
-        if op=='enter':self.feishu.opened()
-        return {'state':'飞书提醒','value':'','lines':[],'feishu':page}
 
     def monitor(self):
         cpu=psutil.cpu_percent(interval=.15); memory=psutil.virtual_memory(); net=psutil.net_io_counters()
@@ -414,79 +184,6 @@ class Services:
         return {'state':'IP 定位天气','value':'','weather':{'city':city,'condition':condition,'temperature':current['temperature_2m'],'minimum':minimum,'maximum':maximum,'humidity':current['relative_humidity_2m'],'code':current['weather_code'],'aqi':air},'lines':['',city+' '+condition,
                 f"{current['temperature_2m']:.1f}°C 低{minimum:.0f}° 高{maximum:.0f}°",f"湿度 {current['relative_humidity_2m']}% · AQI {aqi}"]}
 
-    def claude_snapshot(self):
-        # One read a minute: the page polls every 10 seconds and these limits move slowly. A 429 (rate_limit_error)
-        # comes often while Claude Code runs, probably from the same account limit: keep the last good windows for 30 minutes and retry
-        # in 5, instead of blanking the card.
-        # While Claude Code runs, /api/oauth/usage answers 429 but its status line gets these limits from every API reply.
-        # A status line script can save them:  jq -c 'select(.rate_limits)|.rate_limits+{saved:now}' > ~/.claude/passport-rate-limits.json
-        # A copy under 10 minutes old is used and the endpoint is not called.
-        try:
-            saved=json.loads(CLAUDE_LIMITS.read_text())
-            if time.time()-saved['saved']<600:
-                data={'windows':[{'usedPercent':w['used_percentage'],'windowDurationMins':minutes,'resetsAt':int(w['resets_at'])}
-                                 for name,minutes in (('five_hour',300),('seven_day',10080)) if (w:=saved.get(name))],
-                      'source':'Claude Code status line'}
-                self.details['claude']=data; return data['windows']
-        except (OSError,ValueError,KeyError,TypeError): pass
-        now=time.monotonic(); next_at,data,good_at=self.claude
-        if now>=next_at:
-            try: data=claude_usage(); good_at=now; next_at=now+60
-            except Exception as error:
-                next_at=now+300
-                if data is None or now-good_at>1800: data={'windows':[],'error':type(error).__name__}
-            self.claude=(next_at,data,good_at); self.details['claude']=data
-        return data['windows']
-
-    def usage_snapshot(self,name,read):
-        """Cursor and OpenCode Go like Claude Code: one read a minute, failures as no rows."""
-        at,data=self.usage_cache.get(name,(0,None))
-        if time.monotonic()-at>=60 or data is None:
-            try:data=read()
-            except Exception as error:data={'windows':[],'error':type(error).__name__}
-            self.usage_cache[name]=(time.monotonic(),data);self.details[name]=data
-        return data['windows']
-
-    def type_line(self,text,enter):
-        """Types a line at the cursor (a Warp tab resuming a conversation), Return after it when asked."""
-        restore=paste(text,self.dictation_ble.key)
-        if enter:time.sleep(.2);self.dictation_ble.key('enter')
-        restore()
-
-    def ai_page(self,op):
-        """AI 控制器: the rows (quotas and conversation hints); "list:<row>" that tool's conversations, without the
-        quotas (an "aigo:" event opens one: open_on_mac)."""
-        verb,_,row=op.partition(':')
-        if verb=='readall':self.ai.read_all();verb='list' if row else ''   # a long Down: every reply read
-        if verb=='list' and row.isdigit() and int(row)<len(AI_TOOLS):
-            return {'state':'对话已更新','value':'','lines':[],'ai':self.ai.badge(AI_TOOLS[int(row)])}
-        result=self.codex_snapshot()
-        try:result['ai']=self.ai.badge()
-        except Exception as error:self.details['ai_error']=type(error).__name__
-        return result
-
-    def codex_snapshot(self):
-        # Codex and Claude Code fail independently; the page errors only when neither can be read.
-        try: data=self.codex.snapshot(); failure=None
-        except Exception as error: data={'windows':[],'tasks':[]}; failure=error
-        self.details['codex']=data; claude=self.claude_snapshot()
-        gemini=self.usage_snapshot('gemini',gemini_usage);cursor=self.usage_snapshot('cursor',cursor_usage);opencode=self.usage_snapshot('opencode',opencode_usage)
-        if failure and not (claude or gemini or cursor or opencode): raise failure
-        windows=sorted(data['windows'],key=lambda w:w.get('windowDurationMins') or 10**9)
-        lines=[]
-        completed=[t for t in data['tasks'] if t.get('event')=='task_complete' and (t['id'],t['event_id']) not in self.seen_completions]
-        if completed:
-            task=max(completed,key=lambda t:t.get('event_at') or '')
-            notice='任务已完成'
-            self.seen_completions.update((t['id'],t['event_id']) for t in completed)
-            data['notice_source']={'thread_id':task['id'],'event':'task_complete','at':task['event_at']}
-        else: notice=''
-        # Fifteen fixed slots, three a tool: Codex (short/long/extra), Claude Code (5 hours/7 days/extra), Gemini
-        # (Gemini 4/Flash/第三方), Cursor (plan/API/extra), OpenCode Go (5 hours/week or month/extra); missing ones read unknown.
-        slots=lambda found:[{'used':round(w['usedPercent']),'minutes':w.get('windowDurationMins') or 0,'resets':w.get('resetsAt') or 0} for w in found[:3]]+[{'used':-1,'minutes':0,'resets':0}]*(3-len(found[:3]))
-        quotas=slots(windows)+slots(claude)+slots(gemini)+slots(cursor)+slots(opencode)
-        return {'state':'额度已更新','value':'','windows':quotas,'lines':lines,'notice':notice}
-
     def push(self,payload,context=None):
         request=self.current_request
         if request is None: return
@@ -501,21 +198,15 @@ class Services:
     def stop_media(self): self.media.close()
 
     def save_settings(self):
-        private_write(DATA/'settings.json',json.dumps(self.settings,ensure_ascii=False).encode())
+        private_write(DATA/'settings.json',json.dumps(self.settings,ensure_ascii=False,indent=2).encode())
 
     def guard_rssi(self):
-        """离座锁屏's reading: dBm of the Bluetooth link, None while it is down, 'usb' on the cable."""
-        if not getattr(self.sim,'physical_device',False):return None
-        # Windows cannot read a connected device's signal: treat it as the cable (keep awake, lock on request), since
-        # no reading at all would look like leaving and lock the screen.
-        if self.sim.transport=='usb' or sys.platform=='win32':return 'usb'
-        try:return self.sim.radio.rpc('rssi')['result'].get('rssi')
+        if getattr(self.sim,'transport',None)=='usb':return 'usb'
+        try:return self.sim.ble('rssi').get('result',{}).get('rssi')
         except Exception:return None
 
     def guard_loop(self,context):
-        """Once a second while the badge shows 离座锁屏 (a badge out of range still reports it): read, decide, and
-        tell the badge when something it shows changed."""
-        shown=None;sent=0
+        shown=None; sent=0
         try:
             while not self.stop.wait(1) and self.guard_context==context:
                 current=self.sim.snapshot()
@@ -542,9 +233,7 @@ class Services:
         if op=='audio_unavailable': return {'state':'音频不可用','value':'--','lines':['C3 音频初始化或内存准入失败']}
         if app==0: return self.weather()
         if app==5: return self.monitor()
-        if app==3: return self.ai_page(op)
         if app==4: return {'state':'本地计时','value':'','lines':[]}
-        if app==49: return self.feishu_page(op)
         if app==41:
             # 离座锁屏: the badge's settings come with every request; the loop runs while the page is open.
             if self.guard is None:self.guard=Guard(self.guard_rssi,self.settings,self.save_settings)
@@ -593,7 +282,7 @@ class Services:
             except Exception as error:
                 reason='连接超时，请重试' if isinstance(error,TimeoutError) else '连接已断开，请重试'
                 if isinstance(error,PermissionError):reason='Mac 开启助手的辅助功能权限' if request['app']==2 else '请先允许公网 IP 定位'
-                if isinstance(error,FileNotFoundError):reason='请在电脑登录 Codex 或 Claude Code' if request['app']==3 else '电脑适配组件不可用'
+                if isinstance(error,FileNotFoundError):reason='电脑适配组件不可用'
                 result={'state':'连接失败','value':'--','lines':[reason,'请检查电脑伴随服务','确认：重新连接']}; ok=False
                 if isinstance(error,PermissionError) and request['app']==2:
                     result={'state':'需要电脑授权','value':'辅助功能权限','lines':[reason,'授权后退出并重新进入本页']}
@@ -716,7 +405,7 @@ class Services:
 
     def close(self):
         self.stop.set()
-        for cleanup in (self.dictation_ble.close,self.stop_media,self.codex.close,
+        for cleanup in (self.dictation_ble.close,self.stop_media,
                         lambda:self.cloud.close() if self.cloud else None,self.audio.close):
             try: cleanup()
             except Exception: pass

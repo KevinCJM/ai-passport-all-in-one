@@ -6,6 +6,7 @@
 #include "native_services.hpp"
 #include "voice_add.hpp"
 #include "radio_stations.hpp"
+#include "workbuddy_link.hpp"
 #endif
 #include <algorithm>
 #include <cstdio>
@@ -230,10 +231,6 @@ void LiveServices::request(const char* operation) {
     if(runtime_.active()==App::Guard){const auto& g=runtime_.model.guard;const char* verb=!strcmp(operation,"cal")||!strcmp(operation,"lock")?operation:"cfg";
         const char digits[]{char('0'+g.distance%10),char('0'+g.delay%10),char('0'+g.keep%10),char('0'+g.wake%10),0};
         snprintf(stock,sizeof(stock),"%.4s:%s",verb,digits);operation=stock;}
-    // AI 控制器 in a tool's conversations asks for them ("list:<row>"), without the quotas.
-    if(runtime_.active()==App::Codex&&runtime_.model.aiLevel&&(!strcmp(operation,"refresh")||!strcmp(operation,"enter")||!strcmp(operation,"readall"))){snprintf(stock,sizeof(stock),"%s:%u",strcmp(operation,"readall")?"list":"readall",runtime_.model.quotaPage);operation=stock;}
-    // 语音输入 opened on one of them types into it.
-    if(runtime_.active()==App::Dictation&&runtime_.model.aiDictation&&!strcmp(operation,"enter"))operation="enter:ai";
     // 台风 too: its list with the picked typhoon's track.
     if(runtime_.active()==App::Typhoon&&(!strcmp(operation,"refresh")||!strcmp(operation,"enter"))){typhoonAsked_=runtime_.model.typhoonIndex;snprintf(stock,sizeof(stock),"show:%u",runtime_.model.typhoonIndex);operation=stock;}
     // 高铁查询: the train on show; with none, nothing to fetch (the page asks what to say).
@@ -251,7 +248,7 @@ void LiveServices::request(const char* operation) {
     if(voice)voiceJob_=pending_;
 #ifdef PASSPORT_DEVICE
     // 状态牌 and 随机转盘 are local pages; only what is spoken goes to the cloud (语音笔记's task).
-    if(needsInternet(runtime_.active())||voice||(runtime_.active()==App::Feishu&&!strcmp(operation,"say"))||((speaksOnce(runtime_.active())||speaksToo(runtime_.active()))&&!strcmp(operation,"toggle"))){native_->network(networkReady_);if(!native_->request(runtime_.active(),pendingGeneration_,pending_,operation)){copy(runtime_.model.liveState,"操作太快，请重试");runtime_.model.livePhase=LivePhase::Error;}return;}
+    if(needsInternet(runtime_.active())||voice||((speaksOnce(runtime_.active())||speaksToo(runtime_.active()))&&!strcmp(operation,"toggle"))){native_->network(networkReady_);if(!native_->request(runtime_.active(),pendingGeneration_,pending_,operation)){pending_=0;copy(runtime_.model.liveState,"操作太快，请重试");runtime_.model.livePhase=LivePhase::Error;}return;}
     if(!needsComputer(runtime_.active())){pending_=0;return;}
     board::event(operation,pending_,static_cast<unsigned>(runtime_.active()),pendingGeneration_);
 #endif
@@ -294,19 +291,6 @@ void LiveServices::openOnMac(const char* name,uint64_t now){
     board::event(operation,macRequest_,static_cast<unsigned>(App::Home),runtime_.generation());
 #endif
     printf("MAC_OPEN {\"request\":%lu,\"operation\":\"%s\"}\n",static_cast<unsigned long>(macRequest_),operation);
-}
-// AI 控制器: the computer brings the picked conversation up, its input focused (the answer shows in the footer), and
-// 语音输入 opens to speak into it.
-void LiveServices::openConversation(uint64_t now){
-    auto& m=runtime_.model;auto& item=m.page.ai.items[m.aiIndex%m.page.ai.count];
-    macRequest_=++requestId_;char operation[48];snprintf(operation,sizeof(operation),"aigo:%u:%s",m.quotaPage,item.id);
-    copy(m.macNote,"Mac 正在打开对话…");m.macAt=now;
-    if(item.state==3){item.state=2;auto& unread=m.aiRows[m.quotaPage%Model::kAiTools][0];if(unread)--unread;}
-#ifdef PASSPORT_DEVICE
-    board::event(operation,macRequest_,static_cast<unsigned>(App::Home),runtime_.generation());
-#endif
-    printf("MAC_OPEN {\"request\":%lu,\"operation\":\"%s\"}\n",static_cast<unsigned long>(macRequest_),operation);
-    m.aiDictation=true;runtime_.switchTo(App::Dictation);
 }
 void LiveServices::persistFocus() {
     const auto& model=runtime_.model;
@@ -354,15 +338,6 @@ void LiveServices::action(Key key) {
     // task still runs: it may be showing an activation code), and Confirm then tries again.
     // 离座锁屏: Confirm changed a setting (Runtime::key); the computer gets it at once.
     if(active==App::Guard){if(key==Key::Confirm)request("cfg");return;}
-    // 飞书提醒: Confirm on an open message (not the one that opened it) reads it aloud on the badge (its own task, online).
-    if(active==App::Feishu&&key==Key::Confirm&&runtime_.model.feishuDetail&&!runtime_.model.confirmTaken){
-        auto& m=runtime_.model;const auto& r=m.page.feishu.items[m.feishuIndex%m.page.feishu.items.size()];
-#ifdef PASSPORT_DEVICE
-        if(!nativeIdle())return;
-        char text[256];snprintf(text,sizeof(text),"%s说：%s",r.from,r.text);native_->speakText(text);
-#endif
-        m.feishuSaying=true;copy(m.liveState,"正在连接朗读…");request("say");return;
-    }
     // 随机转盘 the same, except that Confirm spins (Runtime::key): speaking starts with a long Up (speak()).
     if(speaksOnce(active)){
         auto& m=runtime_.model;
@@ -386,7 +361,6 @@ void LiveServices::action(Key key) {
         loadingAt_=requestedAt_=esp_timer_get_time()/1000000;
         request(m.cityRow?"locate":"speak");return;
     }
-    if(key==Key::Confirm&&active==App::Codex&&runtime_.model.aiLevel&&!runtime_.model.confirmTaken&&runtime_.model.page.ai.count){openConversation(esp_timer_get_time()/1000000);return;}
     // 高铁查询: Confirm on the card (or with nothing shown) asks for a train by voice; in the stops it picked a stop.
     if(key==Key::Confirm&&active==App::Train&&!runtime_.model.trainView&&!runtime_.model.confirmTaken&&!runtime_.model.voiceBusy()&&!voiceJob_&&(runtime_.model.livePhase!=LivePhase::Error||runtime_.model.trainTrip==kTrainNone)){
         auto& m=runtime_.model;
@@ -401,7 +375,7 @@ void LiveServices::action(Key key) {
     if(key==Key::Confirm&&active==App::Podcast) { const auto& m=runtime_.model;if(m.podcastPlayer&&!m.podcastEpisodes&&!m.podcastEpPick&&podcastAsked_>=0)request("toggle"); return; }
     // On the 预警 tab Confirm steps through the warnings' texts instead (Runtime::key).
     const bool warningsShown=active==App::Forecast&&runtime_.model.forecastView==3&&runtime_.model.page.forecast.warnings&&runtime_.model.page.forecast.warnings!=0xff;
-    if(key==Key::Confirm&&!warningsShown&&(active==App::Home||active==App::Monitor||active==App::Codex||active==App::News||active==App::Rate||active==App::History||active==App::Quake||active==App::Hacker||active==App::Forecast||active==App::Typhoon))request("refresh");
+    if(key==Key::Confirm&&!warningsShown&&(active==App::Home||active==App::Monitor||active==App::News||active==App::Rate||active==App::History||active==App::Quake||active==App::Hacker||active==App::Forecast||active==App::Typhoon))request("refresh");
     if(key==Key::Confirm && (active==App::Chat||active==App::Dictation||active==App::Radio)) request("toggle");
     // 语音笔记: Confirm on the 录音 row starts listening, and while listening ends it (Runtime::key leaves both alone).
     const auto& m=runtime_.model;
@@ -486,7 +460,7 @@ bool LiveServices::tick(uint64_t now) {
     if(entered) {
         dirty=true;
         if(observed_==App::Focus) persistFocus();
-        observed_=active; observedGeneration_=runtime_.generation();lastSpeechTurn_=0; requestedAt_=now; pending_=0; accepted_=0;deferred_[0]=0;voiceJob_=0;
+        observed_=active; observedGeneration_=runtime_.generation();lastSpeechTurn_=0; requestedAt_=now; pending_=0; accepted_=0;deferred_[0]=0;voiceJob_=0;netPendingAt_=0;
         bool audioReady=true;
 #ifdef PASSPORT_DEVICE
         native_->network(networkReady_);native_->cancel(runtime_.generation());deferredAudio_=false;
@@ -504,6 +478,59 @@ bool LiveServices::tick(uint64_t now) {
         loadingAt_=now;
         request(audioReady ? "enter" : "audio_unavailable"); renderLocal(now);
     }
+    // 网易云: keys queue an operation in model.neteaseOp; send it once the previous request has settled.
+    // A reply can be lost (the single-slot message queue keeps only the newest envelope): after 8 s without
+    // one the pending slot is released so keys never freeze the page; a late reply with that id is still accepted.
+    if(active==App::Netease||active==App::Ximalaya){
+        if(pending_&&netPendingAt_&&now>netPendingAt_+8){accepted_=pending_;pending_=0;netPendingAt_=0;}
+        if(!pending_)netPendingAt_=0;
+    }
+    if(active==App::Netease&&*model.neteaseOp&&!pending_){
+        char op[sizeof(model.neteaseOp)];copy(op,model.neteaseOp);model.neteaseOp[0]=0;
+        request(op);
+    }
+    // 喜马拉雅: keys queue an operation in model.ximalayaOp; send it once the previous request has settled.
+    if(active==App::Ximalaya&&*model.ximalayaOp&&!pending_){
+        char op[sizeof(model.ximalayaOp)];copy(op,model.ximalayaOp);model.ximalayaOp[0]=0;
+        request(op);
+    }
+    if((active==App::Netease||active==App::Ximalaya)&&pending_&&!netPendingAt_)netPendingAt_=now;
+#ifdef PASSPORT_DEVICE
+    // WorkBuddy 伴生控制台: its Wi-Fi link task (workbuddy_link.cpp) feeds the page; keys leave model.wbOp for it.
+    // Nothing here goes through the computer assistant or the cloud.
+    if(active==App::WorkBuddy){
+        if(!wbEntered_){wbEntered_=true;workbuddyCommand("enter");}
+        if(*model.wbOp){char op[sizeof(model.wbOp)];copy(op,model.wbOp);model.wbOp[0]=0;workbuddyCommand(op);}
+        if(const uint32_t revision=workbuddyRevision();revision!=wbRevision_){
+            wbRevision_=revision;
+            const auto oldView=model.page.wb.view;const auto oldAsk=model.page.wb.askId,oldApproval=model.page.wb.approvalId;
+            WbView snapshot;workbuddySnapshot(snapshot);
+            model.page.wb=snapshot;
+            if(snapshot.view!=oldView||(snapshot.view==4&&snapshot.askId!=oldAsk)||(snapshot.view==3&&snapshot.approvalId!=oldApproval)){
+                model.wbRow=0;model.wbScroll=0;model.wbMask=0;
+            }
+            dirty=true;
+        }
+        if(workbuddyTakeAttention()){runtime_.wake(now);model.wbRow=0;model.wbScroll=0;dirty=true;}
+        if(model.livePhase!=LivePhase::Ready){model.livePhase=LivePhase::Ready;}
+    }else if(wbEntered_){
+        wbEntered_=false;workbuddyCommand("leave");
+    }
+    if(active!=App::WorkBuddy){
+        // An approval or a question pops the page up from wherever the badge is; a task starting only when idle on Home/Menu.
+        const auto attention=workbuddyTakeAttention();
+        if(attention&&(attention==1||active==App::Home||active==App::Menu)){
+            runtime_.wake(now);
+            if(runtime_.switchTo(App::WorkBuddy)==Result::Ok){
+                wbEntered_=true;workbuddyCommand("enter");
+                wbRevision_=workbuddyRevision();workbuddySnapshot(model.page.wb);
+                model.wbRow=model.wbScroll=model.wbMask=0;
+                model.livePhase=LivePhase::Ready;copy(model.liveState,"WorkBuddy");
+                dirty=true;return true;
+            }
+        }
+    }
+#endif
     if(runtime_.ledgerSynced()&&active==App::Ledger)dirty=true;
     if(runtime_.healthSynced()&&active==App::Health)dirty=true;
     if(runtime_.bookSynced())dirty=true;
@@ -519,7 +546,7 @@ bool LiveServices::tick(uint64_t now) {
         const App page=spokenApp(job->page);bool ok=false;
         if(job->op==McpJob::Control){
             const int done=runtime_.voiceControl(job->page,job->text,job->value,answer,size);ok=done>0;
-            if(done==2||done==3){afterEnter_=done;}
+            if(done==2){afterEnter_=done;}
             if(!strncmp(job->page,"番茄钟",9))persistFocus();
         }else if(job->op==McpJob::Query){
             if(!strcmp(job->page,"设备")){
@@ -561,9 +588,9 @@ bool LiveServices::tick(uint64_t now) {
         else if(nativeIdle()){char ask[sizeof(model.lastNotice)];snprintf(ask,sizeof(ask),"删除「%s」？",dropAsk_.label);
             if(strcmp(ask,model.lastNotice)||!model.voiceDropAsk){copy(model.lastNotice,ask);model.voiceDropAsk=true;dirty=true;}}
     }
-    // 小智 MCP's 立即锁屏 / AI全部已读 opened their page: the computer is asked once the page is entered.
+    // 小智 MCP's 立即锁屏 opened its page: the computer is asked once the page is entered.
     if(afterEnter_&&!entered){
-        if(afterEnter_==2&&active==App::Guard)guardCommand(false);else if(afterEnter_==3&&active==App::Codex)aiReadAll();
+        if(afterEnter_==2&&active==App::Guard)guardCommand(false);
         afterEnter_=0;
     }
     // 语音笔记: the text the cloud heard, saved once; the device's task waits until it is.
@@ -603,16 +630,6 @@ bool LiveServices::tick(uint64_t now) {
         } else if(json&&cJSON_IsString(field(json,"mac"))) {
             // 打开 Mac 程序: what the computer did, whichever page is on screen by now.
             if(macRequest_&&number(json,"request")==macRequest_){copy(model.macNote,string(json,"mac"));model.macAt=now;macRequest_=0;}
-        } else if(json&&!message.native&&!field(json,"app")&&cJSON_IsObject(field(json,"feishu"))) {
-            // 飞书提醒: a new Feishu message on the computer, whichever page is on screen; during a 番茄钟 focus only a
-            // 特别关注 one. The 飞书提醒 page reloads its list.
-            const auto* f=field(json,"feishu");const bool vip=cJSON_IsTrue(field(f,"vip"));
-            if(cJSON_IsTrue(field(f,"alert"))&&(vip||!(model.focusRunning&&model.focusPhase==0))){
-                // The footer's note (打开 Mac 程序's): shown 8 s, 20 s for a 特别关注 one (cleared at macAt + 5).
-                char note[160];snprintf(note,sizeof(note),"飞书·%s：%s",string(f,"from"),string(f,"text"));
-                copy(model.macNote,note);model.macAt=now+(vip?15:3);model.feishuVip=vip;runtime_.wake(now);++noticeCount_;
-            }
-            if(active==App::Feishu&&!pending_)request("refresh");
         } else if(json &&
 #ifdef PASSPORT_DEVICE
                   (!needsInternet(active)||message.native)&&
@@ -632,20 +649,9 @@ bool LiveServices::tick(uint64_t now) {
             if(message.native&&*string(json,"city"))copy(model.cityName,string(json,"city"));
             if(message.native&&active==App::Stock&&cJSON_IsNumber(field(json,"select")))model.stockIndex=std::clamp(number(json,"select",0),0.0,11.0);
             if(model.livePhase==LivePhase::Ready)loadingAt_=0;
-            if(active==App::Codex && *string(json,"notice")) { runtime_.codexNotice(string(json,"notice")); ++noticeCount_; }
             const auto* lines=field(json,"lines");
             for(unsigned i=0;i<4;++i) { const auto* line=cJSON_GetArrayItem(lines,i); copy(model.liveLines[i],cJSON_IsString(line) ? line->valuestring : ""); }
             if(message.native&&active==App::Chat&&turn>=0&&turn<=UINT32_MAX)model.chatRecord(static_cast<unsigned>(turn),model.liveLines[0],model.liveLines[1]);
-            if(active==App::Feishu&&!message.native&&cJSON_IsObject(field(json,"feishu"))){
-                const auto* o=field(json,"feishu");auto& v=model.page.feishu;v.count=0;const cJSON* item;
-                v.mode=std::clamp(number(o,"mode",0),0.0,2.0);v.today=std::clamp(number(o,"today",0),0.0,65535.0);copy(v.error,string(o,"error"));copy(v.note,string(o,"note"));
-                cJSON_ArrayForEach(item,field(o,"items")){
-                    if(v.count==v.items.size())break;
-                    auto& r=v.items[v.count++];copy(r.from,string(item,"f"));copy(r.text,string(item,"t"));
-                    r.at=std::clamp(number(item,"at",0),0.0,double(UINT32_MAX));r.vip=number(item,"v",0)>0;r.fresh=number(item,"n",0)>0;
-                }
-                if(model.feishuIndex>=v.count){model.feishuIndex=0;model.feishuDetail=false;}
-            }
             if(active==App::Guard){
                 const auto* g=field(json,"guard");const auto value=[&](const char* key,int low,int high){return static_cast<int>(std::clamp(number(g,key,0),double(low),double(high)));};
                 if(cJSON_IsObject(g)){model.guardPhase=value("phase",0,4);model.guardRssi=value("rssi",-127,0);model.guardLine=value("line",-127,0);model.guardBase=value("base",-127,0);model.guardLeft=value("left",0,60);}
@@ -680,6 +686,53 @@ bool LiveServices::tick(uint64_t now) {
                     m.podcastEpIndex=heard>=0&&heard<m.podcastEpCount?heard:top||!m.podcastEpCount?0:m.podcastEpCount-1;
                     m.podcastEpFirst=first;m.podcastEpTotal=static_cast<uint16_t>(number(p,"total",0));m.podcastEpAsc=asc;
                     episodesAsked_=m.podcastEpPage=first/Model::kPodcastPage+1;
+                }
+            }
+            if(active==App::Netease){
+                const auto* n=field(json,"netease");
+                if(cJSON_IsObject(n)){
+                    auto& v=model.page.netease;
+                    v.view=std::clamp(number(n,"view",0),0.0,3.0);
+                    v.shuffle=number(n,"shuf",0)!=0;
+                    copy(v.qr,string(n,"qr"));copy(v.nick,string(n,"nick"));copy(v.status,string(n,"status"));
+                    v.start=std::clamp(number(n,"start",0),0.0,65535.0);
+                    v.total=std::clamp(number(n,"total",0),0.0,65535.0);
+                    v.pos=std::max(0.0,number(n,"pos",0));v.dur=std::max(0.0,number(n,"dur",0));
+                    v.lyricLine=std::clamp(number(n,"lyric",255),0.0,255.0);
+                    model.neteaseBase=std::clamp(number(n,"base",0),0.0,65535.0);
+                    if(cJSON_IsArray(field(n,"rows"))){
+                        v.count=0;const cJSON* item;
+                        cJSON_ArrayForEach(item,field(n,"rows")){
+                            if(v.count==NeteaseView::kRows)break;
+                            auto& r=v.rows[v.count++];copy(r.name,string(item,"n"));copy(r.note,string(item,"s"));
+                        }
+                        if(model.neteaseRow>=v.count)model.neteaseRow=0;
+                    }
+                    if(cJSON_IsArray(field(n,"lyrics"))){
+                        unsigned i=0;const cJSON* item;
+                        cJSON_ArrayForEach(item,field(n,"lyrics")){if(i==4)break;copy(v.lyrics[i++],cJSON_IsString(item)?item->valuestring:"");}
+                        for(;i<4;++i)v.lyrics[i][0]=0;
+                    }
+                }
+            }
+            if(active==App::Ximalaya){
+                const auto* n=field(json,"ximalaya");
+                if(cJSON_IsObject(n)){
+                    auto& v=model.page.ximalaya;
+                    v.view=std::clamp(number(n,"view",0),0.0,3.0);
+                    copy(v.qr,string(n,"qr"));copy(v.nick,string(n,"nick"));copy(v.status,string(n,"status"));copy(v.detail,string(n,"detail"));
+                    v.start=std::clamp(number(n,"start",0),0.0,65535.0);
+                    v.total=std::clamp(number(n,"total",0),0.0,65535.0);
+                    v.pos=std::max(0.0,number(n,"pos",0));v.dur=std::max(0.0,number(n,"dur",0));
+                    model.ximalayaBase=std::clamp(number(n,"base",0),0.0,65535.0);
+                    if(cJSON_IsArray(field(n,"rows"))){
+                        v.count=0;const cJSON* item;
+                        cJSON_ArrayForEach(item,field(n,"rows")){
+                            if(v.count==XimalayaView::kRows)break;
+                            auto& r=v.rows[v.count++];copy(r.name,string(item,"n"));copy(r.note,string(item,"s"));
+                        }
+                        if(model.ximalayaRow>=v.count)model.ximalayaRow=0;
+                    }
                 }
             }
             if(active==App::Home){
@@ -889,30 +942,11 @@ bool LiveServices::tick(uint64_t now) {
                 }
             }
             if(active==App::Quiz&&model.livePhase!=LivePhase::Loading){quizAsked_=false;if(model.livePhase==LivePhase::Error)model.quizWant=false;}
-            if(active==App::Codex&&cJSON_IsObject(field(json,"ai"))){
-                // AI 控制器: [unread, running] a tool; a tool's conversations as [id8, title, folder, state, minutes, reply].
-                const auto* o=field(json,"ai");const auto value=[](const cJSON* f,double most){return std::clamp(cJSON_IsNumber(f)?f->valuedouble:0.0,0.0,most);};
-                for(unsigned t=0;t<Model::kAiTools;++t)for(unsigned k=0;k<2;++k)model.aiRows[t][k]=value(cJSON_GetArrayItem(cJSON_GetArrayItem(field(o,"rows"),t),k),99);
-                if(cJSON_IsArray(field(o,"list"))){
-                    auto& v=model.page.ai;v.count=0;v.loaded=true;const cJSON* item;
-                    cJSON_ArrayForEach(item,field(o,"list")){
-                        if(v.count==v.items.size())break;
-                        const auto text=[&](int i){const auto* f=cJSON_GetArrayItem(item,i);return cJSON_IsString(f)?f->valuestring:"";};
-                        auto& r=v.items[v.count++];copy(r.id,text(0));copy(r.title,text(1));copy(r.folder,text(2));copy(r.reply,text(5));
-                        r.state=value(cJSON_GetArrayItem(item,3),3);r.minutes=value(cJSON_GetArrayItem(item,4),9999);
-                    }
-                    if(model.aiIndex>=v.count)model.aiIndex=0;
-                }
-            }
-            if(active==App::Codex&&cJSON_IsArray(field(json,"windows"))) for(unsigned i=0;i<std::size(model.quotas);++i){const auto* window=cJSON_GetArrayItem(field(json,"windows"),i);auto& quota=model.quotas[i];
-                const double used=number(window,"used",-1),minutes=number(window,"minutes",0);
-                quota.known=used>=0&&used<=100&&minutes>0&&minutes<=65535;quota.used=quota.known?used:0;quota.minutes=quota.known?minutes:0;quota.resets=std::clamp(number(window,"resets",0),0.0,double(UINT32_MAX));
-            }
         } else ++stale_;
         cJSON_Delete(json); mbedtls_platform_zeroize(&message,sizeof(message)); renderLocal(now);
         printf("SERVICE_APPLIED received=%lu stale=%lu\n",static_cast<unsigned long>(received_),static_cast<unsigned long>(stale_));
     }
-    const uint64_t interval=active==App::Monitor ? 2 : active==App::Codex ? 10 : active==App::Guard ? 30 : active==App::News ? (model.newsPage==1?120:0) : active==App::Rate||active==App::Forecast||active==App::Macro ? 1800 : active==App::Stock ? 20 : active==App::Quake ? 300 : active==App::Hacker ? 900 : active==App::Typhoon ? 1800 : active==App::Train ? 300 : active==App::Hot ? 600 : (active==App::Home) ?
+    const uint64_t interval=active==App::Monitor ? 2 : active==App::Guard ? 30 : active==App::News ? (model.newsPage==1?120:0) : active==App::Rate||active==App::Forecast||active==App::Macro ? 1800 : active==App::Stock ? 20 : active==App::Quake ? 300 : active==App::Hacker ? 900 : active==App::Typhoon ? 1800 : active==App::Train ? 300 : active==App::Hot ? 600 : (active==App::Home) ?
 #ifdef PASSPORT_DEVICE
         weatherRefreshSeconds(model.weatherReading.known)
 #else
@@ -938,7 +972,7 @@ bool LiveServices::tick(uint64_t now) {
     const bool hostMissing=!hostContact_.load()||now>hostContact_.load()+5;
     model.bridgeAlive=!hostMissing;
     if(needsHost){
-        const char* stage=active==App::Chat?"云端连接中":active==App::Dictation?(usb_?"USB 连接中":"蓝牙连接中"):active==App::Codex?"读取 AI 状态中":active==App::Monitor?"读取电脑状态":active==App::Guard?"正在连接电脑":"天气更新中";
+        const char* stage=active==App::Chat?"云端连接中":active==App::Dictation?(usb_?"USB 连接中":"蓝牙连接中"):active==App::Monitor?"读取电脑状态":active==App::Guard?"正在连接电脑":"天气更新中";
         const bool computerLinked=usb_||model.bleConnected||bleReady_;
         const char* hint=computerConnectionHint(usb_,model.bleConnected||bleReady_,!hostMissing);
         if(hint)stage=hint;

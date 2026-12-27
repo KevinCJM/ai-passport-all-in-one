@@ -283,7 +283,7 @@ class Device:
   else:raise ValueError('unsupported USB report action')
   return {'ok':True,'result':result}
  def submit_event(self,event):
-  if event['operation'].startswith(('open:','aigo:')):return self.services.submit(event)  # 打开 Mac 程序 and AI 控制器's opening outlive their page
+  if event['operation'].startswith('open:'):return self.services.submit(event)  # 打开电脑程序's opening outlives its page
   with self.lock:state=dict(self.state)
   if (state.get('app'),state.get('generation'))!=(event['app'],event['generation']):
    state=self.request('/status')
@@ -375,12 +375,13 @@ button:hover{border-color:var(--accent)}button.primary{background:var(--accent);
 <main>
 <header><h1>AI Passport 设置</h1><span id=conn class=pill>正在检查连接…</span></header>
 <p class=lead>胸牌的设置保存在胸牌里，胸牌通过 USB 或蓝牙连着这台电脑时才能读取和保存。</p>
-<nav><a href="#assistant" class=assistant hidden>电脑助手</a><a href="#menu">菜单</a><a href="#status">状态牌</a><a href="#countdown">倒数日</a><a href="#qr">二维码</a><a href="#mac">打开电脑程序</a><a href="#feishu">飞书提醒</a><a href="#ai">AI 控制器</a><a href="#book">电子书</a><a href="#remote">模拟遥控</a><a href="#diag">诊断</a></nav>
+<nav><a href="#assistant" class=assistant hidden>电脑助手</a><a href="#menu">菜单</a><a href="#status">状态牌</a><a href="#countdown">倒数日</a><a href="#qr">二维码</a><a href="#mac">打开电脑程序</a><a href="#book">电子书</a><a href="#ximalaya">喜马拉雅</a><a href="#workbuddy">WorkBuddy</a><a href="#remote">模拟遥控</a><a href="#diag">诊断</a></nav>
 
 <section id=assistant class=assistant hidden><h2>电脑助手</h2>
 <div class=row><span id=aStatus class=pill>正在检查…</span></div><p id=aMessage class=hint></p><div id=aCode class=code hidden></div>
-<h3>设备</h3><div class=row><select id=aDevices aria-label=胸牌 style="min-width:300px" onchange="pairButton()"></select><button id=aPair class=primary onclick="assist({action:'pair',mac:$('#aDevices').value})">配对</button>
-<button onclick="$('#aImport').click()">导入配对文件…</button><input type=file id=aImport accept=".json,application/json" hidden onchange="importPair(this)"></div>
+<h3>设备</h3><div class=row><select id=aDevices aria-label=胸牌 style="min-width:300px" onchange="pairButton()"></select><button id=aPair class=primary onclick="assist({action:'pair',mac:$('#aDevices').value})">配对</button></div>
+<h3>配置备份</h3><p class=hint>把胸牌配对信息和这台电脑的助手选项导出为一个配置文件。刷固件或换电脑后导入即可恢复连接；文件里有配对密钥，请妥善保管。</p>
+<div class=row><button onclick="exportConfig()">导出配置文件…</button><button onclick="$('#aConfig').click()">导入配置文件…</button><input type=file id=aConfig accept=".json,application/json" hidden onchange="importConfigFile(this)"><span id=aConfigResult class=out></span></div>
 <h3>电脑功能</h3><div id=aFeatures></div>
 <h3>选项</h3><label class=row><input type=checkbox id=aLogin onchange="assist({action:'login',on:this.checked})"> 开机后自动启动助手</label>
 <label class=row><input type=checkbox id=aIp onchange="assist({action:'location',on:this.checked})"> 允许按 IP 定位城市（天气、空气质量）</label><p class=hint>会向 ipwho.is 发送这台电脑的公网 IP。不开也可以在胸牌上说城市名。</p>
@@ -405,22 +406,35 @@ button:hover{border-color:var(--accent)}button.primary{background:var(--accent);
 <div class=actions><button onclick="macRow()">＋ 添加一条</button><button class=primary onclick="saveMac()">保存</button><span id=macResult class=out></span></div>
 <h3>胸牌最近听到的</h3><p class=hint>没打开对的程序，可以把听到的词设为口令。</p><div id=macHeard class=rows></div></section>
 
-<section id=feishu><h2>飞书提醒</h2><p class=muted>电脑上的飞书来消息时，胸牌底部弹出「飞书 · 谁：消息开头」。不用申请飞书应用，助手读的是飞书发给电脑的系统通知。胸牌上的「飞书提醒」页可以看最近 6 条、朗读、切换提醒方式。</p>
-<p class=hint>要先做两件事：① 在「系统设置 › 隐私与安全性 › 完全磁盘访问权限」里打开 AI Passport Assistant；② 在飞书「设置 › 通知」里允许系统通知并显示消息详情。你正在看飞书窗口时，飞书不发通知。用 USB 连接时任何页面都能收到；用蓝牙时停在「飞书提醒」页才收得到。</p>
-<div class=row><span id=fsStatus class=pill>正在检查…</span></div>
-<label class=row>提醒方式 <select id=fsMode><option value=0>全部提醒</option><option value=1>只提醒特别关注</option><option value=2>不提醒</option></select></label>
-<label class=rows>特别关注（名字或关键词，用逗号分开；这些消息显示成红色、停留更久，番茄钟专注时也会提醒）<textarea id=fsVip rows=2 style="width:100%" placeholder="例如：老板, 张三, 紧急"></textarea></label>
-<label class=rows>不提醒（名字或群名，用逗号分开；胸牌页面里仍然列出）<textarea id=fsMute rows=2 style="width:100%" placeholder="例如：闲聊群"></textarea></label>
-<div class=actions><button class=primary onclick="fsSave()">保存</button><button onclick="fsTest()">发一条测试提醒</button><span id=fsResult class=out></span></div></section>
-
-<section id=ai><h2>AI 控制器</h2><p class=muted>胸牌「AI 控制器」页列出 24 小时内 Codex、Claude Code、Gemini Agy、Cursor、OpenCode 的对话，AI 回复完的那一行带提示。在胸牌上选中对话按确认，电脑就打开它，光标停在输入框，胸牌转到语音输入：确认说话，上键发送，下键删除。</p>
-<p class=hint>不用设置：在 App 里开的对话回到 App；在终端里开的，还在跑就切到它所在的终端（Ghostty、系统终端、iTerm、Warp 能切到对应的标签，Warp 的分屏也行），已经退出就在它上次所在的终端新开一个标签接着聊。</p>
-<span id=aiResult class=out></span>
-<h3>最近的对话</h3><div id=aiList class=rows></div></section>
 <section id=book><h2>电子书</h2><p class=muted>上传 txt（UTF-8、GBK 都行），胸牌「电子书」页就能读：上下键翻页，长按上键字变大、长按下键字变小（4 档，换字号后从同一处接着排）。整本书留在电脑上，胸牌只放 1 MB（约 33 万字）。每次胸牌连上电脑（USB 或蓝牙），先删掉早已读过的部分（留下最近读过的 64 KB 可以往回翻），再补上后面没读的，一直保持 1 MB。胸牌上读到哪里会记回电脑。</p>
 <div class=row><input type=file id=bkFile accept=".txt,text/plain"><button onclick="bkUpload()">上传并在胸牌上读</button><span id=bkResult class=out></span></div>
 <p id=bkState class=hint></p>
 <h3>书架</h3><div id=bkList class=rows></div></section>
+<section id=ximalaya><h2>喜马拉雅账号 → 播客</h2><p class=muted>用喜马拉雅 App 扫码登录，把你订阅 / 已购的专辑导入胸牌「播客」，最多 12 个专辑，节目列表和断点续播都留在胸牌上。免费专辑由胸牌直接播；付费 / VIP 专辑会由这台电脑助手按你的账号权限取音频、转成胸牌能播的 MP3 再传给它（需要电脑开着，并与胸牌在同一个局域网）。</p>
+<h3>① 登录喜马拉雅账号</h3>
+<div class=row><span id=xmAccount class=pill>未登录</span><button id=xmLoginBtn onclick="xmLogin()">扫码登录</button><button onclick="xmLogout()">退出登录</button><span id=xmLoginState class=hint></span></div>
+<div id=xmQrBox style="display:none"><img id=xmQr alt="喜马拉雅登录二维码" style="width:180px;height:180px;background:#fff;padding:6px;border-radius:8px"><p class=hint>打开喜马拉雅 App → 我的 → 扫一扫，扫描上面的二维码，在手机上点确认登录。</p></div>
+<h3>② 找到你的专辑</h3><p class=hint>登录后直接读取「我的订阅 / 已购」；也可以粘贴专辑链接或按名称搜索。</p>
+<div class=row><button class=primary onclick="xmFetch()">读取我的订阅 / 已购</button><span id=xmFetchState class=hint></span></div>
+<div class=row><input id=xmLinks placeholder="粘贴专辑链接或 ID，多条用换行或空格分开" style="min-width:340px"><button onclick="xmParse()">解析链接</button></div>
+<div class=row><input id=xmKw placeholder="按名称搜索专辑"><button onclick="xmSearch()">搜索</button></div>
+<details><summary class=hint>改用网页 Cookie（高级）</summary><div class=row><input id=xmCookie type=password placeholder="已登录喜马拉雅网页的 Cookie（含 1&amp;_token）" style="min-width:340px"></div></details>
+<p id=xmResult class=out></p>
+<h3>③ 勾选要同步的节目（最多 12 个；已选 <span id=xmCount>0</span> 个）</h3><div id=xmList class=rows></div>
+<div class=actions><button class=primary onclick="xmSync()">同步到胸牌播客</button><button onclick="xmLoad()">读取胸牌现有列表</button><span id=xmSyncResult class=out></span></div>
+<h3>④ 付费 / VIP 转发（电脑助手）</h3><p class=hint>选中的付费专辑、以及手机上已购买 / 会员有效的节目，打开时由助手转成 64k MP3 并经局域网传给胸牌；第一次打开某一期要先下载转码（几分钟的节目约几秒）。电脑休眠、助手退出或换了网络后需重新「检测并下发」，并让 Windows 防火墙放行助手（首次弹窗点「允许」）。</p>
+<div class=row><span id=xmProxy class=pill>检查中</span><button onclick="xmProxyPush()">检测并下发</button><span id=xmProxyState class=hint></span></div></section>
+<section id=workbuddy><h2>WorkBuddy 控制台</h2><p class=muted>把胸牌当 WorkBuddy 的遥控器：在胸牌上看积分、会话和运行状态，直接在胸牌上审批命令、回答问题。胸牌需和这台电脑连在同一个 2.4GHz WiFi 上（在胸牌设置里配网，或在胸牌 WorkBuddy 主页面长按上键）。</p>
+<div class=row><span id=wbStatus class=pill>正在检查…</span><span id=wbAddr class=hint></span></div>
+<h3>胸牌连接</h3><p class=hint>留空会自动在局域网里找胸牌（UDP 广播，并扫本网段的 8266 端口）；知道胸牌 IP 时填上最稳。如果还在单独运行原版 WorkBuddy 控制台，请先关掉它。</p>
+<div class=row><input id=wbHost placeholder="胸牌 IP，例如 192.168.1.23" style="min-width:220px" aria-label="胸牌 IP"><button class=primary onclick="wbSetHost()">保存并重连</button><button onclick="wbAction('rediscover')">重新发现</button><button id=wbPause onclick="wbPause()">暂停自动搜索</button><span id=wbScan class=hint></span></div>
+<h3>积分</h3><div class=row><span id=wbCredit>—</span><button onclick="wbAction('login')">登录 WorkBuddy</button><span id=wbLogin class=hint></span></div>
+<h3>会话与任务</h3><p class=hint>每 2 秒刷新；胸牌同步显示最近 3 条。</p><div id=wbSessions class=rows><span class=hint>暂无</span></div>
+<h3>提示音与选项</h3>
+<div class=row><label>提示音音量 <input id=wbBeep type=range min=0 max=100 step=1 style="width:160px;padding:0" aria-label="提示音音量" oninput="$('#wbBeepVal').textContent=this.value"></label><span id=wbBeepVal class=hint>100</span><button onclick="wbBeep(false)">应用</button><button onclick="wbBeep(true)">试听</button></div>
+<label class=row><input type=checkbox id=wbAnswer onchange="wbAction('device-answer',{on:this.checked})"> 允许在胸牌上直接作答审批和提问</label>
+<div class=row><button onclick="wbAction('test-approval')">测试审批页</button><button onclick="wbAction('start')">启动控制台</button><button onclick="wbAction('stop')">停止控制台</button><span id=wbResult class=out></span></div>
+<h3>日志</h3><pre id=wbLogs style="max-height:240px">—</pre></section>
 <section id=remote><h2>模拟遥控</h2><p class=muted>点一下等于按一下胸牌上对应的键，长按也一样。</p>
 <div class="row remote"><button onclick="act('up')">上</button><button onclick="act('down')">下</button><button onclick="act('ok')">确认</button><button onclick="act('ap_on')">长按上</button><button onclick="act('settings')">长按下</button><button onclick="act('back')">长按确认</button><span id=actResult class=out></span></div></section>
 <section id=diag><h2>诊断</h2><p class=muted>助手和胸牌之间的连接状态，每 2 秒刷新。遇到问题时复制下来发给开发者。</p>
@@ -477,17 +491,6 @@ async function saveMac(){const aliases={},rows=[...macRows.children];for(let i=0
  try{await post('/api/mac-apps',{aliases});say(macOut,'✓ 已保存，马上生效','ok')}catch(e){say(macOut,'保存失败：'+e.message,'err')}}
 macLoad();
 
-async function fsLoad(){try{const r=await (await fetch('/api/feishu')).json(),st=$('#fsStatus');$('#fsMode').value=r.mode;$('#fsVip').value=r.vip.join(', ');$('#fsMute').value=r.mute.join(', ');
- st.textContent=r.error?r.error:r.reading?('正在读取飞书通知 · 今天 '+r.today+' 条'):'还没开始读取';st.className='pill'+(r.error?' bad':r.reading?' ok':'')}catch(e){say($('#fsResult'),'读取失败：'+e.message,'err')}}
-async function fsSave(){try{await post('/api/feishu',{mode:+$('#fsMode').value,vip:$('#fsVip').value,mute:$('#fsMute').value});say($('#fsResult'),'✓ 已保存，马上生效','ok');fsLoad()}catch(e){say($('#fsResult'),'保存失败：'+e.message,'err')}}
-async function fsTest(){try{await post('/api/feishu-test',{});say($('#fsResult'),'已发送，看胸牌底部','ok')}catch(e){say($('#fsResult'),'胸牌没有响应：请确认已连接','err')}}
-fsLoad();
-const aiStates=['','运行中','已回复','新回复'];
-const aiNames={codex:'Codex',claude:'Claude',agy:'Agy',cursor:'Cursor',opencode:'OpenCode'};
-async function aiLoad(){try{const r=await (await fetch('/api/ai')).json();
- $('#aiList').replaceChildren(...r.sessions.map(x=>{const d=document.createElement('div');d.className='row';const s=document.createElement('span');s.textContent=aiNames[x.tool]+' · '+x.title+' · '+x.folder+(aiStates[x.state]?' · '+aiStates[x.state]:'')+' → '+x.place;
-  const b=document.createElement('button');b.textContent='在电脑打开';b.onclick=async()=>{try{say($('#aiResult'),(await post('/api/ai-go',{tool:x.tool,id:x.id})).note,'ok');aiLoad()}catch(e){say($('#aiResult'),'失败：'+e.message,'err')}};d.append(s,b);return d}))}catch(e){say($('#aiResult'),'读取失败：'+e.message,'err')}}
-aiLoad();
 async function bkLoad(){try{const r=await (await fetch('/api/books')).json();const now=r.books.find(x=>x.id==r.current);
  const pct=x=>(x.place*100/x.size).toFixed(1)+'%';
  $('#bkState').textContent=!now?'还没选书':r.cached?('胸牌上存着全书的 '+r.cached[0]+'%–'+r.cached[1]+'%，读到 '+pct(now)+(r.error?' · 同步出错：'+r.error:'')):'等胸牌连上电脑后开始同步「'+now.title+'」'+(r.error?' · 同步出错：'+r.error:'');
@@ -500,6 +503,43 @@ async function bkUpload(){const f=$('#bkFile').files[0];if(!f)return say($('#bkR
   say($('#bkResult'),'✓ 已加入，胸牌连上电脑后开始同步','ok');bkLoad()}catch(e){say($('#bkResult'),'上传失败：'+e.message,'err')}}
 bkLoad();setInterval(()=>{if(location.hash=='#book')bkLoad()},3000);
 
+// 喜马拉雅账号 → 胸牌播客：扫码登录、读取我的订阅/已购、搜索/链接解析、勾选后一次写入。
+let xmItems=[],xmPicked=new Set(),xmTimer=null;
+function xmDraw(){const list=$('#xmList');list.replaceChildren(...xmItems.map(x=>{const d=document.createElement('label');d.className='row';
+ const box=document.createElement('input');box.type='checkbox';box.checked=xmPicked.has(x.id);
+ box.onchange=()=>{if(box.checked){if(xmPicked.size>=12){box.checked=false;return say($('#xmSyncResult'),'最多选 12 个，请先取消一些','err')}xmPicked.add(x.id)}else xmPicked.delete(x.id);say($('#xmSyncResult'),'')};
+ const s=document.createElement('span');s.textContent=(x.paid?'付费 / VIP · 经电脑助手转发 · ':'')+(x.src?x.src+' · ':'')+x.title+(x.by?' · '+x.by:'');
+ d.append(box,s);return d}));$('#xmCount').textContent=xmPicked.size}
+function xmSetAccount(j){const p=$('#xmAccount');if(j&&j.logged_in){p.textContent='已登录：'+(j.nick||'喜马拉雅用户');p.className='pill ok'}else{p.textContent='未登录';p.className='pill'}}
+async function xmAccount(){try{xmSetAccount(await (await fetch('/api/ximalaya/account')).json())}catch(e){}}
+async function xmLogin(){clearTimeout(xmTimer);say($('#xmLoginState'),'正在获取二维码…');$('#xmQrBox').style.display='none';
+ try{const j=await post('/api/ximalaya/login/start',{});$('#xmQr').src='data:image/png;base64,'+j.img;$('#xmQrBox').style.display='';say($('#xmLoginState'),'请用喜马拉雅 App 扫码…');xmPoll(j.qr)}catch(e){say($('#xmLoginState'),e.message,'err')}}
+async function xmPoll(qr){clearTimeout(xmTimer);try{const j=await post('/api/ximalaya/login/poll',{qr});
+ if(j.state==='ok'){$('#xmQrBox').style.display='none';xmSetAccount({logged_in:true,nick:j.nick,uid:j.uid});say($('#xmLoginState'),'✓ 已登录：'+(j.nick||'喜马拉雅用户')+'，可以读取订阅了','ok');return}
+ if(j.state==='expired'){say($('#xmLoginState'),'二维码已过期，请重新点「扫码登录」','err');return}
+ say($('#xmLoginState'),j.state==='scanned'?'已扫码，请在手机上确认登录…':'等待扫码…')}catch(e){if(/过期|失效/.test(e.message)){say($('#xmLoginState'),e.message,'err');return}}
+ xmTimer=setTimeout(()=>xmPoll(qr),2000)}
+async function xmLogout(){clearTimeout(xmTimer);$('#xmQrBox').style.display='none';try{await post('/api/ximalaya/logout',{});xmSetAccount({});say($('#xmLoginState'),'已退出登录','ok')}catch(e){say($('#xmLoginState'),e.message,'err')}}
+async function xmFetch(){const cookie=($('#xmCookie')&&$('#xmCookie').value.trim())||'';say($('#xmResult'),'正在读取订阅和已购…');
+ try{const j=await post('/api/ximalaya/subscriptions',{cookie});xmAdd(j.items);say($('#xmResult'),'读到 '+j.items.length+' 个专辑（订阅 '+(j.subscribed||0)+' · 已购 '+(j.bought||0)+'），勾选后同步','ok')}catch(e){say($('#xmResult'),e.message,'err')}}
+async function xmParse(){const text=$('#xmLinks').value.trim();if(!text)return say($('#xmResult'),'先粘贴专辑链接或 ID','err');
+ say($('#xmResult'),'正在解析…');try{const j=await post('/api/ximalaya/parse',{text});xmAdd(j.items);say($('#xmResult'),'找到 '+j.items.length+' 个专辑，勾选后同步','ok')}catch(e){say($('#xmResult'),'解析失败：'+e.message,'err')}}
+async function xmSearch(){const kw=$('#xmKw').value.trim();if(!kw)return say($('#xmResult'),'先输入专辑名称','err');
+ say($('#xmResult'),'正在搜索…');try{const j=await post('/api/ximalaya/search',{kw});xmAdd(j.items);say($('#xmResult'),'找到 '+j.items.length+' 个结果','ok')}catch(e){say($('#xmResult'),'搜索失败：'+e.message,'err')}}
+async function xmAdd(rows){for(const x of rows||[])if(!xmItems.some(i=>i.id==x.id))xmItems.push(x);xmDraw()}
+async function xmLoad(){say($('#xmSyncResult'),'正在读取…');try{const j=await (await fetch('/api/ximalaya/list')).json();
+ xmItems=(j.items||[]).map(x=>({id:x.id,title:x.n,paid:false}));xmPicked=new Set(xmItems.map(x=>x.id));xmDraw();say($('#xmSyncResult'),'已读取胸牌现有 '+xmItems.length+' 个节目','ok')}catch(e){say($('#xmSyncResult'),'读取失败：'+e.message,'err')}}
+async function xmSync(){const items=xmItems.filter(x=>xmPicked.has(x.id));if(!items.length)return say($('#xmSyncResult'),'请先勾选专辑','err');
+ say($('#xmSyncResult'),'正在同步…');try{const j=await post('/api/ximalaya/sync',{items});
+ if(j.proxy_error)say($('#xmSyncResult'),'已写入胸牌；付费转发设置失败：'+j.proxy_error+'（免费节目不受影响）','err');
+ else say($('#xmSyncResult'),'✓ 已写入胸牌'+(j.proxy?'，付费 / VIP 节目经电脑转播（'+j.proxy+'）':'')+'，打开「播客」即可看到','ok');xmProxyInfo()}catch(e){say($('#xmSyncResult'),'同步失败：'+e.message,'err')}}
+function xmSetProxy(j){const p=$('#xmProxy');if(j&&j.running&&j.lan_ip){p.textContent='助手 '+j.lan_ip+':'+j.port;p.className='pill ok'}else if(j&&j.running){p.textContent='已监听，但没找到局域网地址';p.className='pill'}else{p.textContent='转发未启动';p.className='pill'}}
+async function xmProxyInfo(){try{xmSetProxy(await (await fetch('/api/ximalaya/proxy-info')).json())}catch(e){}}
+async function xmProxyPush(){say($('#xmProxyState'),'正在下发到胸牌…');try{const j=await post('/api/ximalaya/proxy',{});xmSetProxy(j);
+ if(j.pushed)say($('#xmProxyState'),'✓ 胸牌已更新为 '+j.url+'，请确认电脑与胸牌在同一局域网，并允许防火墙放行端口 '+j.port,'ok');
+ else say($('#xmProxyState'),'助手已就绪（'+j.url+'），但胸牌未连接：胸牌用数据线连电脑后再点一次，或同步播客列表时自动下发','err')}catch(e){say($('#xmProxyState'),e.message,'err');xmProxyInfo()}}
+xmLoad();xmAccount();xmProxyInfo();
+
 async function act(command){const out=$('#actResult');try{await post('/api/action',{command});say(out,'')}catch(e){say(out,'胸牌没有响应','err')}}
 async function copyDiag(){try{await navigator.clipboard.writeText($('#state').textContent);say($('#diagResult'),'已复制')}catch(e){say($('#diagResult'),'复制失败，请手动选中复制','err')}}
 // The badge connects after the page opened (or comes back): read the sections that could not be read yet.
@@ -509,7 +549,14 @@ async function poll(){try{const s=await (await fetch('/api/state')).json(),c=$('
 poll();setInterval(poll,2000);
 // 电脑助手: pairing, the computer's features and options (the Windows assistant's only window; the Mac window has them too).
 async function assist(body){const out=$('#aResult');try{await post('/api/assistant',body);say(out,'');assistant()}catch(e){say(out,e.message,'err');assistant()}}
-async function importPair(input){const file=input.files[0];input.value='';if(!file)return;let config;try{config=JSON.parse(await file.text())}catch(e){return say($('#aResult'),'配对文件无效','err')}assist({action:'import',config})}
+async function exportConfig(){const out=$('#aConfigResult');say(out,'正在导出…');
+ try{const j=await post('/api/assistant',{action:'export'});const d=new Date(),p=n=>String(n).padStart(2,'0');
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(j.config,null,2)+'\n'],{type:'application/json'}));
+  a.download='AI-Passport-config-'+d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+'-'+p(d.getHours())+p(d.getMinutes())+'.json';
+  document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),5000);say(out,'✓ 已导出配置文件','ok')}catch(e){say(out,'导出失败：'+e.message,'err')}}
+async function importConfigFile(input){const file=input.files[0];input.value='';if(!file)return;const out=$('#aConfigResult');let config;try{config=JSON.parse(await file.text())}catch(e){return say(out,'配置文件无效','err')}
+ const ask='导入配置会替换当前的配对信息和助手选项，并重新连接胸牌。继续吗？';if(!confirm(window.PassportI18n?PassportI18n.tx(ask):ask))return;
+ say(out,'正在导入…');try{await post('/api/assistant',{action:'import',config});say(out,'✓ 已导入配置','ok');assistant()}catch(e){say(out,'导入失败：'+e.message,'err');assistant()}}
 let aShown='';
 function pairButton(){const o=$('#aDevices').selectedOptions[0],b=$('#aPair');b.disabled=!(o&&o.dataset.port);b.textContent=o&&o.dataset.paired?(o.dataset.port?'重新配对':'已配对'):'配对'}
 async function assistant(){try{const s=await (await fetch('/api/assistant')).json();if(!s.status)return;
@@ -521,6 +568,38 @@ async function assistant(){try{const s=await (await fetch('/api/assistant')).jso
  $('#aLogin').checked=s.login;$('#aIp').checked=s.ip_location;$('#aToggle').textContent=s.enabled?'暂停助手':'恢复助手';$('#aHelp').textContent=s.help}
  catch(e){$('#aStatus').textContent='助手没有响应';$('#aStatus').className='pill bad'}}
 assistant();setInterval(assistant,2000);
+// WorkBuddy 控制台: the embedded WorkBuddy companion console (passport_workbuddy_bridge), talking to the badge over WiFi.
+let wbHostShown=null,wbLogShown='',wbSessionsShown='';
+function wbState(j){const c=$('#wbStatus'),a=$('#wbAddr');
+ if(!j||j.available===false){c.textContent='WorkBuddy 控制台不可用';c.className='pill bad';a.textContent=(j&&j.error)||'';return}
+ let text,cls='bad';
+ if(!j.running)text='控制台未运行';
+ else if(j.connected){text='已连接胸牌';cls='ok'}
+ else if(j.search_paused)text='已暂停自动搜索';
+ else if(j.scanning)text='正在搜索胸牌…';
+ else if(j.rescan_remaining>0)text='未找到胸牌，'+Math.ceil(j.rescan_remaining)+' 秒后重试';
+ else text='正在连接…';
+ c.textContent=text;c.className='pill '+cls;a.textContent=j.connected&&j.address?j.address:'';
+ if(document.activeElement!==$('#wbHost')&&(j.wifi_host||'')!==wbHostShown){wbHostShown=j.wifi_host||'';$('#wbHost').value=wbHostShown}
+ $('#wbPause').textContent=j.search_paused?'恢复自动搜索':'暂停自动搜索';$('#wbPause').dataset.on=j.search_paused?'1':'';
+ $('#wbScan').textContent=j.scanning?('已扫 '+(j.scan_elapsed||0)+' / '+(j.scan_total||5)+' 秒'):(j.rescan_remaining>0?('重试倒计时 '+Math.ceil(j.rescan_remaining)+' 秒'):'');
+ const cr=$('#wbCredit');
+ if(j.credit&&typeof j.credit.remain==='number'){cr.textContent='剩余 '+Math.round(j.credit.remain)+' / 总额 '+Math.round(j.credit.total)+' 积分';cr.className=''}
+ else{cr.textContent=j.credit_reason?('积分不可用：'+j.credit_reason):'积分未获取';cr.className='hint'}
+ $('#wbLogin').textContent=j.login_msg||'';
+ $('#wbBeep').value=j.beep_vol;$('#wbBeepVal').textContent=j.beep_vol;
+ $('#wbAnswer').checked=!!j.device_answer;
+ const list=j.sessions||[],key=JSON.stringify(list);
+ if(key!==wbSessionsShown){wbSessionsShown=key;const box=$('#wbSessions');if(!list.length)box.innerHTML='<span class=hint>暂无会话</span>';
+  else box.replaceChildren(...list.slice(0,8).map(t=>{const d=document.createElement('div');d.className='row';d.textContent=(t.name||t.model||'会话')+' · '+(t.state||'')+(t.credit?' · '+t.credit+' 积分':'')+(t.msg?' · '+t.msg:'');return d}))}
+ const logs=(j.logs||[]).join('\n');if(logs!==wbLogShown){wbLogShown=logs;$('#wbLogs').textContent=logs||'暂无日志';$('#wbLogs').scrollTop=$('#wbLogs').scrollHeight}}
+async function wbRefresh(){try{const r=await fetch('/api/workbuddy');wbState(await r.json())}catch(e){$('#wbStatus').textContent='助手没有响应';$('#wbStatus').className='pill bad'}}
+async function wbDo(body){const out=$('#wbResult');try{const j=await post('/api/workbuddy',body);if(j.ok===false)say(out,j.err||'未执行：请确认胸牌已连接、控制台正在运行','err');else if(j.sent===false)say(out,'音量已保存，胸牌未连接，连上后自动下发','ok');else say(out,'✓ 已执行','ok');wbRefresh()}catch(e){say(out,'失败：'+e.message,'err')}}
+function wbAction(action,extra){return wbDo(Object.assign({action},extra||{}))}
+function wbSetHost(){return wbDo({action:'set-host',host:$('#wbHost').value.trim()})}
+function wbPause(){return wbDo({action:'search-pause',on:$('#wbPause').dataset.on!=='1'})}
+function wbBeep(test){return wbDo({action:'beep',vol:+$('#wbBeep').value,test:test?1:0})}
+wbRefresh();setInterval(wbRefresh,2000);
 // Opened at #status etc. from the assistant window: the menu editor loads above and grows, so keep the section in view
 // until loading settles or the user scrolls.
 const target=location.hash&&document.getElementById(location.hash.slice(1));
@@ -540,6 +619,12 @@ class Handler(BaseHTTPRequestHandler):
     return self.send(200,(pathlib.Path(__file__).parent/'passport_i18n.js').read_text(encoding='utf-8')+('PassportI18n.start(true);\n' if passport_i18n.english() else ''),'application/javascript;charset=utf-8')
    if self.path=='/menu-editor.js':return self.send(200,(pathlib.Path(__file__).parent/'passport_menu.js').read_text(encoding='utf-8'), 'application/javascript;charset=utf-8')
    if self.path=='/api/assistant':return self.send(200,ASSISTANT.web_state() if ASSISTANT else {})
+   if self.path=='/api/workbuddy':
+    if not ASSISTANT:return self.send(503,{'available':False,'error':'助手未启动'})
+    return self.send(200,ASSISTANT.workbuddy_state())
+   if self.path=='/api/ximalaya/account':
+    import passport_ximalaya
+    return self.send(200,passport_ximalaya.account())
    if DEVICE is None:return self.send(503,{'error':'胸牌未连接'})
    if self.path=='/api/menu' or self.path in {f'/api/menu/catalog?group={i}' for i in range(6)}:return self.send(200,DEVICE.request(self.path[4:]))
    if self.path=='/api/state':return self.send(200,DEVICE.snapshot())
@@ -554,9 +639,9 @@ class Handler(BaseHTTPRequestHandler):
    if self.path=='/api/app-state':return self.send(200,DEVICE.request('/app_state'))
    if self.path=='/api/device-info':return self.send(200,DEVICE.request('/wifi/status'))
    if self.path=='/api/mac-apps':return self.send(200,DEVICE.services.mac_config())
-   if self.path=='/api/feishu':return self.send(200,DEVICE.services.feishu.state())
    if self.path=='/api/ai':return self.send(200,DEVICE.services.ai.web())
    if self.path=='/api/books':return self.send(200,DEVICE.services.books.state())
+   if self.path=='/api/ximalaya/list':return self.send(200,{'items':DEVICE.request('/podcast/list').get('items',[]) if DEVICE else []})
    # What the badge has saved now (0.5.28+), so the page edits that instead of a stale browser copy.
    if self.path=='/api/status-labels':return self.send(200,DEVICE.request('/content/status'))
    if self.path=='/api/countdowns':return self.send(200,DEVICE.request('/content/countdowns'))
@@ -581,6 +666,22 @@ class Handler(BaseHTTPRequestHandler):
    if size<=0 or size>16384:raise ValueError('invalid size')
    data=json.loads(self.rfile.read(size))
    if self.path=='/api/assistant' and ASSISTANT:return self.send(200,ASSISTANT.web_action(data))
+   if self.path=='/api/workbuddy':
+    if not ASSISTANT:return self.send(503,{'error':'助手未启动'})
+    return self.send(200,ASSISTANT.workbuddy_action(data))
+   if self.path.startswith('/api/ximalaya/'):
+    import passport_ximalaya
+    try:
+     if self.path=='/api/ximalaya/login/start':result=passport_ximalaya.login_start()
+     elif self.path=='/api/ximalaya/login/poll':result=passport_ximalaya.login_poll(data.get('qr',''))
+     elif self.path=='/api/ximalaya/logout':result=passport_ximalaya.logout()
+     elif self.path=='/api/ximalaya/parse':result={'items':[passport_ximalaya.album_info(i) for i in passport_ximalaya.parse_ids(data.get('text',''))[:12]]}
+     elif self.path=='/api/ximalaya/search':result={'items':passport_ximalaya.search(data.get('kw',''))}
+     elif self.path=='/api/ximalaya/subscriptions':result=passport_ximalaya.subscriptions(data.get('cookie',''))
+     elif self.path=='/api/ximalaya/sync':result=passport_ximalaya.sync(DEVICE,data.get('items'))
+     else:return self.send(404,{'error':'not found'})
+    except (OSError,ValueError) as error:return self.send(400,{'error':str(error) or type(error).__name__})
+    return self.send(200,result)
    if DEVICE is None:return self.send(503,{'error':'胸牌未连接'})
    if self.path=='/api/action':
     # Like the real keys: long Up/Down do nothing on Home (the raw commands would open the hotspot / settings).
@@ -591,15 +692,13 @@ class Handler(BaseHTTPRequestHandler):
    elif self.path=='/api/countdowns':result=DEVICE.countdowns(data['events'],data['offwork'])
    elif self.path=='/api/qr-codes':result=DEVICE.qr_codes(data['codes'])
    elif self.path=='/api/mac-apps':result=DEVICE.services.set_mac_aliases(data['aliases'])
-   elif self.path=='/api/feishu':result=DEVICE.services.feishu.configure(int(data['mode']),data['vip'],data['mute'])
    elif self.path=='/api/books':result=(DEVICE.services.books.choose if data['action']=='read' else DEVICE.services.books.remove)(int(data['id']))
    elif self.path=='/api/ai-go':result={'note':DEVICE.services.ai.open(str(data['tool']),str(data['id']))}
-   elif self.path=='/api/feishu-test':result=DEVICE.services.feishu_test()
    elif self.path=='/api/mac-open':result={'note':DEVICE.services.mac.open_path(data['path'])}
    else:return self.send(404,{'error':'not found'})
    return self.send(200,result)
-  except ValueError as error:return self.send(400 if self.path=='/api/assistant' else 500,{'error':str(error) if self.path in ('/api/menu','/api/assistant') else 'ValueError'})
-  except Exception as error:return self.send(500,{'error':str(error) if self.path=='/api/menu' else type(error).__name__})
+  except ValueError as error:return self.send(400 if self.path in ('/api/assistant','/api/workbuddy') else 500,{'error':str(error) if self.path in ('/api/menu','/api/assistant','/api/workbuddy') else 'ValueError'})
+  except Exception as error:return self.send(500,{'error':str(error) if self.path in ('/api/menu','/api/workbuddy') else type(error).__name__})
 if __name__=='__main__':
  DEVICE=Device();SERVER=ThreadingHTTPServer(('127.0.0.1',UI_PORT),Handler)
  print('PHYSICAL_PASSPORT_READY http://127.0.0.1:%d'%UI_PORT,flush=True)

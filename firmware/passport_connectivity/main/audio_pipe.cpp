@@ -43,17 +43,24 @@ size_t AudioPipe::memoryReserve()const {
 #endif
 }
 bool AudioPipe::start(App app,uint32_t generation,bool native,uint32_t nativeRate,bool aac) {
-    if(!stop()) return false;
-    if(app!=App::Chat && app!=App::Dictation && app!=App::Radio) return true;
+    // A voice page may have opened its Opus encoder before the connection (preopenEncoder): keep it across stop().
+    void* kept=nullptr;int keptResult=0;unsigned keptFree=0;
+    if(app==App::Chat&&encoder_&&encoderGeneration_==generation){kept=encoder_;keptResult=encoderResult.load();keptFree=encoderFree.load();encoder_=nullptr;}
+    if(!stop()) { if(kept)encoder_=kept; return false; }
+    if(app!=App::Chat && app!=App::Dictation && app!=App::Radio) { if(kept)esp_opus_enc_close(kept); return true; }
     if(!stopped_) stopped_=xSemaphoreCreateBinary();
-    if(!stopped_) return false;
-    mode_=app; generation_=generation; pending_=0; stopping_=false;encoderResult=0;encoderFree=0;encoderBitrate=24000;
+    if(!stopped_) { if(kept)esp_opus_enc_close(kept); return false; }
+    mode_=app; generation_=generation; pending_=0; stopping_=false;encoderResult=kept?keptResult:0;encoderFree=kept?keptFree:0;encoderBitrate=24000;
+    if(kept)encoder_=kept;
     gateFrames=gatePeakMic=gatePeakRef=gatePeakResidual=gateWarmFrames=gateFloor=prepareError=prepareFree=prepareLargest=0;for(auto& count:gateVeto)count=0;
     // Allocate pre-roll only during playback; manual recording needs encoder RAM.
 #ifdef PASSPORT_DEVICE
     native_=native;
-    inputSize_=native&&app==App::Chat?2048:kBuffer;
-    outputSize_=native&&app==App::Chat?2048:kDecoded+5;
+    if(native&&app==App::Chat){inputSize_=2048;outputSize_=2048;}
+    // MP3: the largest frame is 1152 stereo samples (4608 bytes) plus the 5-byte header; native input arrives in
+    // 1024-byte reads with at most 2048 bytes carried over. Shrinking both leaves ~2.5 KiB more for the decoder.
+    else if(app==App::Radio){inputSize_=3072;outputSize_=4613;}
+    else{inputSize_=kBuffer;outputSize_=kDecoded+5;}
     (void)nativeRate;
     const bool needsSocket=app!=App::Dictation||board::usbConnected();
     if(app==App::Dictation){inputSize_=256;outputSize_=256;dictationBle.usbOutput([](void* context,uint8_t type,const uint8_t* data,size_t size){return static_cast<AudioPipe*>(context)->send(type,data,size);},this);}
@@ -80,6 +87,8 @@ bool AudioPipe::start(App app,uint32_t generation,bool native,uint32_t nativeRat
     // AAC without SBR (aac_plus off): Qingting's HE-AAC plays its 22-24 kHz core, above the 16 kHz speaker, for ~half the RAM.
     aac_=app==App::Radio&&aac;
     if(app==App::Radio && (aac_?esp_aac_dec_open(nullptr,0,&decoder_):esp_mp3_dec_open(nullptr,0,&decoder_))!=ESP_AUDIO_ERR_OK) { stop(); return false; }
+    // A new stream starts with a clean decode result (the decoder allocates its tables lazily on the first frame).
+    if(app==App::Radio) decoderResult=ESP_AUDIO_ERR_OK;
     if(heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)<memoryReserve()) { stop(); return false; }
 #ifdef PASSPORT_DEVICE
     if(native_){ready_=true;return true;}
@@ -140,17 +149,26 @@ bool AudioPipe::send(uint8_t type,const uint8_t* data,size_t length) {
     return uart_write_bytes(kPort,header,sizeof(header))==static_cast<int>(sizeof(header))&&(!length||uart_write_bytes(kPort,data,length)==static_cast<int>(length));
     #endif
 }
+bool AudioPipe::openEncoder(uint32_t generation) {
+    if(encoder_)return true;
+    esp_opus_enc_config_t opus=ESP_OPUS_ENC_CONFIG_DEFAULT(); opus.sample_rate=16000; opus.channel=1;
+    opus.bitrate=encoderBitrate; opus.frame_duration=ESP_OPUS_ENC_FRAME_DURATION_60_MS; opus.complexity=0; opus.enable_vbr=true;opus.enable_dtx=true;
+    encoderResult=esp_opus_enc_open(&opus,sizeof(opus),&encoder_);encoderFree=heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
+    if(encoderResult!=ESP_AUDIO_ERR_OK) { encoder_=nullptr; ++errors; return false; }
+    if(heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)<memoryReserve()) {
+        printf("AUDIO_MEMORY_REJECT encoder free=%u\n",unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)));
+        encoderResult=-1000;esp_opus_enc_close(encoder_); encoder_=nullptr; ++errors; return false;
+    }
+    encoderGeneration_=generation;return true;
+}
+bool AudioPipe::preopenEncoder(uint32_t generation,int bitrate) {
+    if(encoder_&&encoderGeneration_==generation)return true;
+    if(encoder_){esp_opus_enc_close(encoder_);encoder_=nullptr;}
+    encoderBitrate=bitrate;
+    return openEncoder(generation);
+}
 bool AudioPipe::encode(const uint8_t* data,size_t length) {
-        if(!encoder_) {
-            esp_opus_enc_config_t opus=ESP_OPUS_ENC_CONFIG_DEFAULT(); opus.sample_rate=16000; opus.channel=1;
-            opus.bitrate=encoderBitrate; opus.frame_duration=ESP_OPUS_ENC_FRAME_DURATION_60_MS; opus.complexity=0; opus.enable_vbr=true;opus.enable_dtx=true;
-            encoderResult=esp_opus_enc_open(&opus,sizeof(opus),&encoder_);encoderFree=heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
-            if(encoderResult!=ESP_AUDIO_ERR_OK) { ++errors; return false; }
-            if(heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)<memoryReserve()) {
-                printf("AUDIO_MEMORY_REJECT encoder free=%u\n",unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)));
-                encoderResult=-1000;esp_opus_enc_close(encoder_); encoder_=nullptr; ++errors; return false;
-            }
-        }
+        if(!encoder_ && !openEncoder(generation_)) return false;
         esp_audio_enc_in_frame_t raw{}; raw.buffer=const_cast<uint8_t*>(data); raw.len=length;
         esp_audio_enc_out_frame_t output{}; output.buffer=output_; output.len=std::min(outputSize_,kBuffer);
         if(esp_opus_enc_process(encoder_,&raw,&output)==ESP_AUDIO_ERR_OK) { send(1,output_,output.encoded_bytes); ++encoded; }

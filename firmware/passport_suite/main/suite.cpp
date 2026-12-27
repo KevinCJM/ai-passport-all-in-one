@@ -15,14 +15,23 @@
 #include <memory>
 #include <new>
 #include <cstdio>
+#ifdef PASSPORT_DEVICE
+#include "workbuddy_link.hpp"
+#endif
 
 namespace passport {
 namespace {
+// Copy into a fixed char array, truncating at a UTF-8 boundary so Chinese text stays valid.
+template<size_t N> void copy(char (&to)[N],const char* from){
+    size_t count=std::min(strlen(from),N-1);
+    while(count&&(static_cast<unsigned char>(from[count])&0xc0)==0x80)--count;
+    memcpy(to,from,count);to[count]=0;
+}
 constexpr Profile kProfiles[] = {
     {"home", "时钟与天气", 0, false, false},
     {"chat", "小智语音", 88 * 1024, true, false},
     {"dictation", "语音输入", 32 * 1024, true, false},
-    {"codex", "AI 控制器", 4 * 1024, false, false},
+    {"retired-codex", "", 0, false, false},  // AI 控制器 removed; ID kept for NVS compatibility.
     {"focus", "番茄钟", 2 * 1024, false, false},
     {"monitor", "电脑状态", 8 * 1024, false, false},
     {"reserved", "", 0, false, false}, // Protocol ID 6 is retired; never routable.
@@ -68,11 +77,14 @@ constexpr Profile kProfiles[] = {
     {"walkie", "对讲机", 0, true, false},
     {"macro", "宏观雷达", 0, false, false},
     {"score", "记分牌", 0, false, false},
-    {"feishu", "飞书提醒", 0, false, false},
+    {"retired-feishu", "", 0, false, false},  // 飞书提醒 removed; ID kept for NVS compatibility.
     {"book", "电子书", 0, false, false},
     {"health", "健康记录", 0, false, false, "健康"},
     {"train", "高铁查询", 0, false, false, "高铁"},
     {"morse", "摩斯电码", 0, true, false},
+    {"netease", "网易云", 0, true, false},
+    {"workbuddy", "WorkBuddy", 0, false, false, "WB"},
+    {"ximalaya", "喜马拉雅", 0, true, false},
 };
 static_assert(std::size(kProfiles) == static_cast<unsigned>(App::Count));
 }
@@ -442,6 +454,15 @@ void Runtime::reloadQr() {
 bool Runtime::longKey(bool up, uint64_t now) {
     tick(now); lastInput_ = now;
     auto& m = model;
+    // WorkBuddy 伴生控制台: the page comes from the computer's wb_app; long presses force a deny on the approval page
+    // (long Up scrolls its command) or skip a question (long Up submits a multi-select mask).
+    if (active_ == App::WorkBuddy) {
+        const auto& v = m.page.wb;
+        m.lastNotice[0] = 0;
+        if (v.view == 3) { if (up) m.wbScroll = m.wbScroll >= 6 ? 0 : uint8_t(m.wbScroll + 1); else copy(m.wbOp, "deny"); }
+        else if (v.view == 4) { if (up) { if (v.multi && v.ans) snprintf(m.wbOp, sizeof(m.wbOp), "mask:%u", unsigned(m.wbMask & 0x3f)); } else copy(m.wbOp, "skip"); }
+        return true;
+    }
     // 电子书: long Up/Down make the text larger/smaller; the page starts where it did.
     if (active_ == App::Book) {
         auto& b = m.page.book; const auto size = static_cast<uint8_t>(std::clamp(int(b.font) + (up ? 1 : -1), 0, int(kBookSizes) - 1));
@@ -665,6 +686,60 @@ bool Runtime::longKey(bool up, uint64_t now) {
         std::copy(w.modes + w.current + 1, w.modes + w.count, w.modes + w.current); w.modes[--w.count] = {};
         if (w.current >= w.count) w.current = w.count ? w.count - 1 : 0;
         strcpy(m.lastNotice, SettingsStore::saveWheel(w) ? "已删除" : "保存失败");
+        return true;
+    }
+    if (active_ == App::Netease) {
+        // In the player a long Up/Down switches tracks; in a list they turn a whole page, wrapping round at
+        // the first/last page and landing on the last row upwards or the first row downwards. On the login
+        // page a long Up still returns to the playlists.
+        auto& net = m.page.netease;
+        if (net.view == 3) copy(m.neteaseOp, up ? "prev" : "next");
+        else if (net.view == 0) { if (up) copy(m.neteaseOp, "lists"); }
+        else if (net.view == 1 && net.total > NeteaseView::kRows) {
+            if (up) { copy(m.neteaseOp, m.neteaseBase ? "lists:-1" : "lists:last"); m.neteaseRow = NeteaseView::kRows - 1; }
+            else { copy(m.neteaseOp, unsigned(m.neteaseBase) + NeteaseView::kRows < net.total ? "lists:+1" : "lists:first"); m.neteaseRow = 0; }
+        } else if (net.view == 2 && net.total > NeteaseView::kRows) {
+            const unsigned lastStart = (net.total - 1) / NeteaseView::kRows * NeteaseView::kRows;
+            if (up && net.start >= NeteaseView::kRows) {
+                snprintf(m.neteaseOp, sizeof(m.neteaseOp), "page:%u", net.start - NeteaseView::kRows);
+                m.neteaseRow = NeteaseView::kRows - 1;
+            } else if (up) {
+                snprintf(m.neteaseOp, sizeof(m.neteaseOp), "page:%u", lastStart);
+                m.neteaseRow = static_cast<uint8_t>(net.total - lastStart - 1);
+            } else if (net.start + NeteaseView::kRows < net.total) {
+                snprintf(m.neteaseOp, sizeof(m.neteaseOp), "page:%u", net.start + NeteaseView::kRows);
+                m.neteaseRow = 0;
+            } else {
+                copy(m.neteaseOp, "page:0");
+                m.neteaseRow = 0;
+            }
+        }
+        return true;
+    }
+    if (active_ == App::Ximalaya) {
+        // 喜马拉雅: same keys as 网易云.
+        auto& xm = m.page.ximalaya;
+        if (xm.view == 3) copy(m.ximalayaOp, up ? "prev" : "next");
+        else if (xm.view == 0) { if (up) copy(m.ximalayaOp, "lists"); }
+        else if (xm.view == 1 && xm.total > XimalayaView::kRows) {
+            if (up) { copy(m.ximalayaOp, m.ximalayaBase ? "lists:-1" : "lists:last"); m.ximalayaRow = XimalayaView::kRows - 1; }
+            else { copy(m.ximalayaOp, unsigned(m.ximalayaBase) + XimalayaView::kRows < xm.total ? "lists:+1" : "lists:first"); m.ximalayaRow = 0; }
+        } else if (xm.view == 2 && xm.total > XimalayaView::kRows) {
+            const unsigned lastStart = (xm.total - 1) / XimalayaView::kRows * XimalayaView::kRows;
+            if (up && xm.start >= XimalayaView::kRows) {
+                snprintf(m.ximalayaOp, sizeof(m.ximalayaOp), "page:%u", xm.start - XimalayaView::kRows);
+                m.ximalayaRow = XimalayaView::kRows - 1;
+            } else if (up) {
+                snprintf(m.ximalayaOp, sizeof(m.ximalayaOp), "page:%u", lastStart);
+                m.ximalayaRow = static_cast<uint8_t>(xm.total - lastStart - 1);
+            } else if (xm.start + XimalayaView::kRows < xm.total) {
+                snprintf(m.ximalayaOp, sizeof(m.ximalayaOp), "page:%u", xm.start + XimalayaView::kRows);
+                m.ximalayaRow = 0;
+            } else {
+                copy(m.ximalayaOp, "page:0");
+                m.ximalayaRow = 0;
+            }
+        }
         return true;
     }
     if (active_ != App::Sonar) return false;
@@ -1020,7 +1095,6 @@ int Runtime::voiceControl(const char* action, const char* text, int value, char*
         switchTo(App::Score); return say("记分牌已清零");
     }
     if (is("立即锁屏")) return switchTo(App::Guard) == Result::Ok ? (snprintf(out, size, "正在锁电脑"), 2) : fail("打开失败");
-    if (is("AI全部已读")) return switchTo(App::Codex) == Result::Ok ? (snprintf(out, size, "AI 回复已全部标为已读"), 3) : fail("打开失败");
     if (is("息屏")) { switchTo(App::Home); screenOff_ = true; return say("已息屏"); }
     if (is("状态牌常亮") || is("状态牌不常亮")) {
         m.status.awake = is("状态牌常亮");
@@ -1108,17 +1182,6 @@ bool Runtime::voiceQuery(const char* kind, char* out, size_t size) {
         const auto& w = m.weatherReading;
         if (!w.known) return snprintf(out, size, "还没有天气数据，可以打开天气预报"), false;
         snprintf(out, size, "%s %s，%.0f℃，今天 %.0f~%.0f℃，湿度 %.0f%%%s%s", w.city, w.condition, w.temperature, w.minimum, w.maximum, w.humidity, *w.warning ? "，预警：" : "", w.warning);
-        return true;
-    }
-    if (is("AI额度")) {
-        static const char* const tools[]{"Codex", "Claude Code", "Gemini", "Cursor", "OpenCode Go"};
-        size_t used = 0;
-        for (unsigned t = 0; t < Model::kQuotaTools && used < size; ++t) {
-            used += snprintf(out + used, size - used, "%s%s：", t ? "；" : "", tools[t]); bool any = false;
-            for (unsigned k = 0; k < Model::kQuotaWindows && used < size; ++k) { const auto& q = m.quotas[t * Model::kQuotaWindows + k]; if (!q.known) continue; used += snprintf(out + used, size - used, "%s剩 %u%%", any ? "、" : "", 100u - std::min<unsigned>(q.used, 100)); any = true; }
-            if (!any && used < size) used += snprintf(out + used, size - used, "未知");
-            if (m.aiRows[t][0] && used < size) used += snprintf(out + used, size - used, "，%u 条新回复", m.aiRows[t][0]);
-        }
         return true;
     }
     return snprintf(out, size, "不能查询「%s」", kind), false;
@@ -1463,7 +1526,7 @@ bool Runtime::addStatus(const char* heard) {
 }
 Result Runtime::switchTo(App target, bool failAlloc, bool failStart) {
     if (model.todoRinging && target != App::Todo) endTodoRing(TodoRing::Stop);
-    if (target >= App::Count || (static_cast<unsigned>(target)==6||static_cast<unsigned>(target)==8)) return lastResult = Result::Invalid;
+    if (target >= App::Count || !*profile(target).title) return lastResult = Result::Invalid;
     if (target == active_ && !quarantined_) return lastResult = Result::Ok;
     ++generation_; // Invalidate every old callback before requesting quiescence.
     if (!worker_.stop()) {
@@ -1568,10 +1631,6 @@ Result Runtime::switchTo(App target, bool failAlloc, bool failStart) {
     if (target == App::History) model.eventCount = model.eventIndex = 0;
     if (target == App::Daily) { model.page.daily.en[0] = model.page.daily.cn[0] = 0; model.dailyBack = model.dailyWant = 0; }
     if (target == App::Quake) model.quakeIndex = 0;
-    // AI 控制器 opens on the first row, or comes back to the conversations 语音输入 was opened from.
-    if (target == App::Codex && !model.aiDictation) {  // aiDictation: only ever set on 语音输入
-    model.quotaPage = 0; model.aiLevel = 0; }
-    if (target == App::Codex) { model.page.ai.count = 0; model.page.ai.loaded = false; }
     if (target != App::Dictation) model.aiDictation = false;
     if (target == App::Hacker) model.storyIndex = 0;
     if (target == App::Typhoon) { model.typhoonIndex = 0; model.page.typhoon.count = 0; model.page.typhoon.shown = 255; }
@@ -1580,7 +1639,6 @@ Result Runtime::switchTo(App target, bool failAlloc, bool failStart) {
         m.memoMounted = MemoStore::mount(); if (!m.memoMounted) strcpy(m.lastNotice, "笔记存储无法打开");
         reloadMemo();
     }
-    if (target == App::Feishu) { auto& m = model; m.page.feishu.count = 0; m.feishuIndex = 0; m.feishuDetail = m.feishuSaying = false; }
     if (target == App::Hot) { auto& m = model; m.hotCount = m.hotIndex = m.hotScroll = 0; m.hotDetail = false; m.hotUpdated = 0; m.page.hot.detailFor = 255; }
     if (target == App::Quiz) { model.quizCount = 0; model.quizSerial = 0; model.quizShown = model.quizWant = false; model.quizRight = model.quizAsked = 0; }
     if (target == App::Wifi || target == App::Sound || target == App::Motion) { if (!SettingsStore::loadTools(model.tools)) model.tools = {}; }
@@ -1592,6 +1650,9 @@ Result Runtime::switchTo(App target, bool failAlloc, bool failStart) {
         if (d.year > 2000) { model.calendarYear = d.year; model.calendarMonth = d.month; model.calendarDay = d.day; }
     }
     if (target == App::Podcast) model.podcastPlayer = model.podcastEpisodes = false;
+    if (target == App::Netease) { model.neteaseRow = 0; model.neteaseOp[0] = 0; model.page.netease = {}; }
+    if (target == App::Ximalaya) { model.ximalayaRow = 0; model.ximalayaBase = 0; model.ximalayaOp[0] = 0; model.page.ximalaya = {}; }
+    if (target == App::WorkBuddy) { model.wbRow = model.wbScroll = model.wbMask = 0; model.wbOp[0] = 0; model.page.wb = {}; }
     if (target == App::Radio || target == App::Podcast) { model.mediaTimer = 0; model.mediaUntil = 0; }
     if (target == App::Radio) model.radioList = model.radioPlay = model.radioArea = 0;
     if (target == App::Chat) { model.chatCount = 0; model.chatTurn = 0; model.chatSentence[0] = 0; ++model.chatRevision; }
@@ -1602,6 +1663,18 @@ void Runtime::key(Key key, uint64_t now) {
     lastInput_ = now;screenOff_ = false; model.confirmTaken = false;
     if(active_==App::Settings){settingsKey(key);return;}
     if (key == Key::Back) {
+        // 网易云: Back (a long Confirm on the device) steps up one level: player -> tracks -> playlists -> menu.
+        if (active_ == App::Netease) {
+            auto& m = model; const uint8_t view = m.page.netease.view;
+            if (view == 3) { copy(m.neteaseOp, "back:tracks"); return; }
+            if (view == 2) { copy(m.neteaseOp, "lists"); return; }
+        }
+        // 喜马拉雅: same step-up: player -> tracks -> albums -> menu.
+        if (active_ == App::Ximalaya) {
+            auto& m = model; const uint8_t view = m.page.ximalaya.view;
+            if (view == 3) { copy(m.ximalayaOp, "back:tracks"); return; }
+            if (view == 2) { copy(m.ximalayaOp, "lists"); return; }
+        }
         // The podcast player goes back to its program list first.
         if (active_ == App::Podcast && model.podcastEpisodes) { model.podcastEpisodes = false; return; }
         if (active_ == App::Podcast && model.podcastPlayer) { model.podcastPlayer = false; return; }
@@ -1611,9 +1684,6 @@ void Runtime::key(Key key, uint64_t now) {
         if (active_ == App::Stock && model.stockDetail) { model.stockDetail = false; return; }
         if (active_ == App::Macro && model.macroDetail) { model.macroDetail = false; return; }
         if (active_ == App::Hot && model.hotDetail) { model.hotDetail = false; return; }
-        if (active_ == App::Feishu && model.feishuDetail) { model.feishuDetail = model.feishuSaying = false; return; }
-        if (active_ == App::Codex && model.aiLevel) { model.aiLevel = 0; return; }
-        if (active_ == App::Dictation && model.aiDictation) { switchTo(App::Codex); return; }
         if (active_ == App::Memo && model.memoDetail && !model.voiceBusy()) { model.memoDetail = model.memoArmed = false; return; }
         if (active_ == App::Alarm && model.alarmRinging) { model.alarmRinging = false; return; }
         if (active_ == App::Alarm && model.alarmEdit && !model.voiceBusy()) { model.alarmEdit = false; return; }
@@ -1979,19 +2049,6 @@ void Runtime::key(Key key, uint64_t now) {
         // Up/Down pick a typhoon (LiveServices fetches its track); Confirm refreshes (LiveServices).
         auto& t = model.page.typhoon;
         if (t.count && (key == Key::Up || key == Key::Down)) model.typhoonIndex = (model.typhoonIndex + (key == Key::Up ? t.count - 1 : 1)) % t.count;
-    } else if (active_ == App::Codex) {
-        // AI 控制器: Up/Down select a tool's row. Confirm lists the row's conversations.
-        // In the list Up/Down pick one; Confirm opens it on the computer and 语音输入 (LiveServices).
-        auto& m = model; const unsigned count = m.page.ai.count;
-        if (m.aiLevel) { if (count && (key == Key::Up || key == Key::Down)) m.aiIndex = (m.aiIndex + (key == Key::Up ? count - 1 : 1)) % count; }
-        else if (key == Key::Up || key == Key::Down) m.quotaPage = (m.quotaPage + (key == Key::Up ? Model::kQuotaTools - 1 : 1)) % Model::kQuotaTools;
-        else if (key == Key::Confirm) { m.aiLevel = 1; m.aiIndex = 0; m.page.ai.count = 0; m.page.ai.loaded = false; m.confirmTaken = true; }
-    } else if (active_ == App::Feishu) {
-        // Up/Down pick a message, in the list or the open one; Confirm opens it, and in the open one reads it aloud
-        // (LiveServices; confirmTaken keeps the opening Confirm from reading too). Back closes it.
-        auto& m = model; const unsigned count = m.page.feishu.count;
-        if (count && (key == Key::Up || key == Key::Down)) { m.feishuIndex = (m.feishuIndex + (key == Key::Up ? count - 1 : 1)) % count; m.feishuSaying = false; }
-        if (key == Key::Confirm && count && !m.feishuDetail) { m.feishuDetail = true; m.feishuSaying = false; m.confirmTaken = true; }
     } else if (active_ == App::Hot) {
         // Up/Down move through the board, in the list or the detail, where they first scroll a long summary a screen
         // at a time (a line kept); Confirm opens or closes the detail.
@@ -2101,6 +2158,154 @@ void Runtime::key(Key key, uint64_t now) {
             else if (m.radioList == 1) { m.radioPlay = m.radioRow; m.radioList = 0; }
             else if (m.radioRow == kMyRadioRegion && !m.radioMine) {}
             else { m.radioArea = m.radioRow + 1; m.radioRegion = m.radioRow; m.mediaCount = 0; m.radioList = 1; m.radioRow = 1; }
+        }
+    } else if (active_ == App::Netease) {
+        // 网易云: login QR -> playlists -> 10-song pages (Up/Down at an edge asks for the next page) -> player.
+        auto& m = model; const auto& v = m.page.netease;
+        if (v.view == 0) {
+            if (key == Key::Confirm) copy(m.neteaseOp, "qr");
+        } else if (v.view == 1) {
+            // Up/Down walk the rows and page on past either end; the lists wrap round (first Up lands on the
+            // last row of the last page, last Down on the first row of the first page).
+            if ((key == Key::Up || key == Key::Down) && v.count) {
+                constexpr unsigned kRows = NeteaseView::kRows;
+                const int last = int(v.count) - 1;
+                if (key == Key::Up) {
+                    if (m.neteaseRow) --m.neteaseRow;
+                    else if (v.total <= kRows) m.neteaseRow = static_cast<uint8_t>(last);
+                    else if (m.neteaseBase) { copy(m.neteaseOp, "lists:-1"); m.neteaseRow = kRows - 1; }
+                    else { copy(m.neteaseOp, "lists:last"); m.neteaseRow = kRows - 1; }
+                } else {
+                    if (m.neteaseRow < last) ++m.neteaseRow;
+                    else if (v.total <= kRows) m.neteaseRow = 0;
+                    else if (unsigned(m.neteaseBase) + kRows < v.total) { copy(m.neteaseOp, "lists:+1"); m.neteaseRow = 0; }
+                    else { copy(m.neteaseOp, "lists:first"); m.neteaseRow = 0; }
+                }
+            } else if (key == Key::Confirm && v.count) {
+                const auto& row = v.rows[m.neteaseRow % v.count];
+                if (!strcmp(row.note, "logout")) copy(m.neteaseOp, "logout");
+                else if (!strcmp(row.note, "qr")) copy(m.neteaseOp, "qr");
+                else snprintf(m.neteaseOp, sizeof(m.neteaseOp), "list:%u", unsigned(m.neteaseBase + m.neteaseRow % v.count));
+            }
+        } else if (v.view == 2) {
+            if ((key == Key::Up || key == Key::Down) && v.count) {
+                constexpr unsigned kRows = NeteaseView::kRows;
+                const int last = int(v.count) - 1;
+                const unsigned lastStart = v.total ? (v.total - 1) / kRows * kRows : 0;
+                if (key == Key::Up) {
+                    if (m.neteaseRow) --m.neteaseRow;
+                    else if (v.total <= kRows) m.neteaseRow = static_cast<uint8_t>(last);
+                    else if (v.start >= kRows) {
+                        snprintf(m.neteaseOp, sizeof(m.neteaseOp), "page:%u", v.start - kRows);
+                        m.neteaseRow = kRows - 1;
+                    } else {
+                        snprintf(m.neteaseOp, sizeof(m.neteaseOp), "page:%u", lastStart);
+                        m.neteaseRow = static_cast<uint8_t>(v.total - lastStart - 1);
+                    }
+                } else {
+                    if (m.neteaseRow < last) ++m.neteaseRow;
+                    else if (v.total <= kRows) m.neteaseRow = 0;
+                    else if (v.start + kRows < v.total) {
+                        snprintf(m.neteaseOp, sizeof(m.neteaseOp), "page:%u", v.start + kRows);
+                        m.neteaseRow = 0;
+                    } else {
+                        copy(m.neteaseOp, "page:0");
+                        m.neteaseRow = 0;
+                    }
+                }
+            } else if (key == Key::Confirm && v.count) {
+                // The last row of the song list is the 随机播放 switch (total counts it too).
+                if (v.start + m.neteaseRow + 1 == v.total) copy(m.neteaseOp, "shuffle");
+                else snprintf(m.neteaseOp, sizeof(m.neteaseOp), "play:%u", unsigned(v.start + m.neteaseRow));
+            }
+        } else if (v.view == 3) {
+            // Player: Up/Down adjust the volume; a long Up/Down switches tracks (Runtime::longKey).
+            if (key == Key::Up || key == Key::Down)
+                m.volume = static_cast<uint8_t>(std::clamp(int(m.volume) + (key == Key::Up ? 5 : -5), 0, 100));
+            else if (key == Key::Confirm) copy(m.neteaseOp, "toggle");
+        }
+    } else if (active_ == App::Ximalaya) {
+        // 喜马拉雅: QR login -> albums -> 10-track pages (Up/Down at an edge asks for the next page) -> player.
+        auto& m = model; const auto& v = m.page.ximalaya;
+        if (v.view == 0) {
+            if (key == Key::Confirm) copy(m.ximalayaOp, "qr");
+        } else if (v.view == 1) {
+            // 喜马拉雅: same list behaviour as 网易云 — Up/Down page on past either end and wrap round.
+            if ((key == Key::Up || key == Key::Down) && v.count) {
+                constexpr unsigned kRows = XimalayaView::kRows;
+                const int last = int(v.count) - 1;
+                if (key == Key::Up) {
+                    if (m.ximalayaRow) --m.ximalayaRow;
+                    else if (v.total <= kRows) m.ximalayaRow = static_cast<uint8_t>(last);
+                    else if (m.ximalayaBase) { copy(m.ximalayaOp, "lists:-1"); m.ximalayaRow = kRows - 1; }
+                    else { copy(m.ximalayaOp, "lists:last"); m.ximalayaRow = kRows - 1; }
+                } else {
+                    if (m.ximalayaRow < last) ++m.ximalayaRow;
+                    else if (v.total <= kRows) m.ximalayaRow = 0;
+                    else if (unsigned(m.ximalayaBase) + kRows < v.total) { copy(m.ximalayaOp, "lists:+1"); m.ximalayaRow = 0; }
+                    else { copy(m.ximalayaOp, "lists:first"); m.ximalayaRow = 0; }
+                }
+            } else if (key == Key::Confirm && v.count) {
+                const auto& row = v.rows[m.ximalayaRow % v.count];
+                if (!strcmp(row.note, "logout")) copy(m.ximalayaOp, "logout");
+                else if (!strcmp(row.note, "qr")) copy(m.ximalayaOp, "qr");
+                else snprintf(m.ximalayaOp, sizeof(m.ximalayaOp), "list:%u", unsigned(m.ximalayaBase + m.ximalayaRow % v.count));
+            }
+        } else if (v.view == 2) {
+            if ((key == Key::Up || key == Key::Down) && v.count) {
+                constexpr unsigned kRows = XimalayaView::kRows;
+                const int last = int(v.count) - 1;
+                const unsigned lastStart = v.total ? (v.total - 1) / kRows * kRows : 0;
+                if (key == Key::Up) {
+                    if (m.ximalayaRow) --m.ximalayaRow;
+                    else if (v.total <= kRows) m.ximalayaRow = static_cast<uint8_t>(last);
+                    else if (v.start >= kRows) {
+                        snprintf(m.ximalayaOp, sizeof(m.ximalayaOp), "page:%u", v.start - kRows);
+                        m.ximalayaRow = kRows - 1;
+                    } else {
+                        snprintf(m.ximalayaOp, sizeof(m.ximalayaOp), "page:%u", lastStart);
+                        m.ximalayaRow = static_cast<uint8_t>(v.total - lastStart - 1);
+                    }
+                } else {
+                    if (m.ximalayaRow < last) ++m.ximalayaRow;
+                    else if (v.total <= kRows) m.ximalayaRow = 0;
+                    else if (v.start + kRows < v.total) {
+                        snprintf(m.ximalayaOp, sizeof(m.ximalayaOp), "page:%u", v.start + kRows);
+                        m.ximalayaRow = 0;
+                    } else {
+                        copy(m.ximalayaOp, "page:0");
+                        m.ximalayaRow = 0;
+                    }
+                }
+            } else if (key == Key::Confirm && v.count)
+                snprintf(m.ximalayaOp, sizeof(m.ximalayaOp), "play:%u", unsigned(v.start + m.ximalayaRow));
+        } else if (v.view == 3) {
+            // Player: Up/Down adjust the volume; a long Up/Down switches tracks (Runtime::longKey).
+            if (key == Key::Up || key == Key::Down)
+                m.volume = static_cast<uint8_t>(std::clamp(int(m.volume) + (key == Key::Up ? 5 : -5), 0, 100));
+            else if (key == Key::Confirm) copy(m.ximalayaOp, "toggle");
+        }
+    } else if (active_ == App::WorkBuddy) {
+        // WorkBuddy 伴生控制台: keys only move the local selection and queue an operation for the link task (wbOp);
+        // the computer's state and view come back in page.wb.
+        auto& m = model; const auto& v = m.page.wb;
+        if (v.view <= 2) {
+            if (key == Key::Up || key == Key::Down) {
+                snprintf(m.wbOp, sizeof(m.wbOp), "page:%u", (unsigned(v.view) + (key == Key::Up ? 2u : 1u)) % 3u);
+                m.wbRow = 0; m.wbScroll = 0;
+            } else if (key == Key::Confirm && (v.view == 1 || v.view == 2)) {
+                copy(m.wbOp, "page:0"); m.wbRow = 0; m.wbScroll = 0;
+            }
+        } else if (v.view == 3) {
+            if (key == Key::Up || key == Key::Down) { m.wbRow ^= 1; m.wbScroll = 0; }
+            else if (key == Key::Confirm) copy(m.wbOp, m.wbRow ? "deny" : "approve");
+        } else if (v.view == 4) {
+            if (key == Key::Up || key == Key::Down) {
+                if (v.optCount) m.wbRow = uint8_t((m.wbRow + (key == Key::Up ? v.optCount - 1 : 1)) % v.optCount);
+            } else if (key == Key::Confirm && v.ans && v.optCount) {
+                if (v.multi) m.wbMask ^= uint8_t(1u << (m.wbRow % 8));
+                else snprintf(m.wbOp, sizeof(m.wbOp), "answer:%u", unsigned(m.wbRow));
+            }
         }
     } else if (active_ == App::Book) {
         // 电子书: Up/Down turn a page (long: the text size, Runtime::longKey).
@@ -2338,11 +2543,6 @@ void Runtime::tick(uint64_t now) {
     if (switchTo(App::Alarm) != Result::Ok) return;
     m.alarmRinging = true; m.timerRang = false; m.alarmRingAt = now; lastInput_ = now; screenOff_ = false;
 }
-bool Runtime::codexNotice(const char* text) {
-    if (active_ != App::Codex) return false;
-    model.notify(text);
-    return true;
-}
 void Runtime::connection(bool configuredSession, uint64_t now) {
     if(connected_==configuredSession) return;
     connected_ = configuredSession;
@@ -2387,6 +2587,11 @@ Power Runtime::automaticPower(uint64_t now) const {
     // On USB with 连电脑时常亮 off only the screen goes dark: deep sleep would drop the computer link.
     if (connected_ || ((active_ == App::Radio || active_ == App::Podcast) && model.mediaPlaying) || (active_ == App::Noise && model.noisePlaying) || model.alarmSnooze || model.timerEnd || model.focusRunning || model.swRunning || active_ == App::Motion || active_ == App::Guard || ((active_ == App::Slides || active_ == App::Dictation) && model.bleConnected)
         || ((active_ == App::Home || active_ == App::Menu) && model.wakeWord) || model.walkieListen || active_ == App::Walkie) return Power::ScreenOff;
+#ifdef PASSPORT_DEVICE
+    // WorkBuddy 伴生控制台: while its link task is up (WiFi joined), only the screen goes dark so the computer can
+    // still reach the badge for approvals; deep sleep would stop WiFi and drop the link.
+    if (workbuddyKeepAwake()) return Power::ScreenOff;
+#endif
     return Power::DeepSleepIntent;
 }
 bool Runtime::shutdown() {

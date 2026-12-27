@@ -17,10 +17,10 @@ class LiveServices {
     AudioPipe audio_;
     QueueHandle_t messages_{};
     uint64_t requestedAt_{}, renderedAt_{};
+    uint64_t netPendingAt_{};  // 网易云/喜马拉雅: when the pending request was sent (0 = none)
     uint32_t requestId_{}, pending_{}, pendingGeneration_{}, accepted_{}, received_{}, stale_{};
     uint32_t macRequest_{};  // 打开 Mac 程序: the request the computer has yet to answer
     void openOnMac(const char* name,uint64_t now);
-    void openConversation(uint64_t now);
     uint64_t voiceAt_{};  // 语音指令: the last time it was busy; home 10 s later
     App command(const char* heard,uint64_t now);
     uint32_t observedGeneration_{};
@@ -54,13 +54,15 @@ class LiveServices {
     uint64_t trainAskedAt_{};  // when (monotonic seconds)
     char trainHeard_[160]{};  // 语音指令: a train said, for 高铁查询 once it opens
     char morseHeard_[160]{};  // 语音指令: "用摩斯电码发 SOS", for 摩斯电码 once it opens
-    uint8_t afterEnter_{};    // 小智 MCP: 2 lock the computer, 3 mark every AI reply read, once that page is entered
+    uint8_t afterEnter_{};    // 小智 MCP: 2 lock the computer, once that page is entered
     struct{App page{App::Count};unsigned index{};char label[100]{};} dropAsk_;  // 小智 MCP: a delete awaiting a long Down
     bool itemLine(App page,unsigned n,char* out,size_t size);
     uint32_t voiceJob_{};   // a phrase being spoken on 汇率, 自选股 or 所在城市 (its request): timed refreshes wait
 #ifdef PASSPORT_DEVICE
     NativeServices* native_{};bool deferredAudio_{};
     QueueHandle_t nativeMessages_{};
+    uint32_t wbRevision_{};  // WorkBuddy link snapshot already copied into Model::page.wb
+    bool wbEntered_{};       // WorkBuddy page told the link task it is on screen
 #endif
     uint64_t loadingAt_{};
     void request(const char* operation);
@@ -82,14 +84,6 @@ public:
     void say();
     // 离座锁屏: a long Up takes the current signal as the at-desk level, a long Down locks the computer now.
     void guardCommand(bool calibrate) { if(runtime_.active()==App::Guard) request(calibrate?"cal":"lock"); }
-    // 飞书提醒: a long Up brings Feishu forward on the computer, a long Down steps the alert mode there.
-    void feishuCommand(bool open) { if(runtime_.active()==App::Feishu) request(open?"open":"mode"); }
-    // AI 控制器: a long Down marks every reply read (seen on the computer already); the computer keeps it.
-    void aiReadAll() {
-        if(runtime_.active()!=App::Codex)return;
-        auto& m=runtime_.model;for(auto& row:m.aiRows)row[0]=0;for(unsigned i=0;i<m.page.ai.count;++i)if(m.page.ai.items[i].state==3)m.page.ai.items[i].state=2;
-        request("readall");
-    }
     void hostSeen() { hostContact_=esp_timer_get_time()/1000000; }
     void transport(bool network,bool usb,bool ble) { networkReady_=network;usb_=usb;bleReady_=ble; }
     esp_err_t receive(httpd_req_t* request);

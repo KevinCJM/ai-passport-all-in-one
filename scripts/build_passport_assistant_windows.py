@@ -65,6 +65,8 @@ def main():
              '--distpath',WORK/'dist','--workpath',WORK/'pyinstaller','--specpath',WORK,
              '--hidden-import','bleak.backends.winrt.client','--hidden-import','bleak.backends.winrt.scanner','--hidden-import','bleak.backends.winrt.adapter',
              '--hidden-import','pystray._win32','--hidden-import','sounddevice','--hidden-import','websockets.sync.client',
+             '--hidden-import','passport_workbuddy_bridge','--hidden-import','passport_workbuddy',
+             '--hidden-import','wb_credential','--hidden-import','wb_wininject',
              '--collect-all','_sounddevice_data','--add-data',f'{WORK/"source-hashes.json"};.',
              '--add-data',f'{notices()};licenses','--add-data',f'{ROOT/"scripts/passport_menu.js"};.','--add-data',f'{ROOT/"scripts/passport_i18n.js"};.','--add-data',f'{ROOT/"scripts/passport_i18n.json"};.',
              '--add-data',f'{ROOT/"scripts/assets/assistant_icon.png"};.']
@@ -78,7 +80,8 @@ def main():
         run([app/f'{NAME}.exe','--self-test',report],env=dict(os.environ,PASSPORT_DATA_DIR=data),timeout=120)
         result=json.loads(report.read_text(encoding='utf-8'))
     print(json.dumps(result,ensure_ascii=False,indent=2))
-    if not (result['packaged'] and result['dependencies']['voice'] and 'PPP_FCS_FRAMING_OK' in result['ppp_self_test']):
+    if not (result['packaged'] and result['dependencies']['voice'] and 'PPP_FCS_FRAMING_OK' in result['ppp_self_test']
+            and result.get('workbuddy',{}).get('available')):
         raise SystemExit('self-test failed')
     DIST.mkdir(parents=True)
     archive=DIST/f'AI-Passport-Assistant-{VERSION}-preview-windows-x64.zip'

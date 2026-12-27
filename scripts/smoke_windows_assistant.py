@@ -129,8 +129,18 @@ def packaged(out):
         state=until(lambda:(s:=get('/api/assistant')) and s['features'][0][1] is not None and s,40)
         check('web_assistant_api',state and state.get('platform')=='windows',state and state.get('status'))
         check('web_page','电脑助手' in get('/'))
-        check('features_rows',state and [r[0] for r in state['features']]==['语音输入','Codex'],state and state.get('features'))
+        check('features_rows',state and [r[0] for r in state['features']]==['语音输入'],state and state.get('features'))
         check('voice_component',state and state['features'][0][1] is True)
+        # 配置备份: export works without a badge; importing an exported file restores the options.
+        exported=post('/api/assistant',{'action':'export'})
+        check('config_export',exported.get('ok') and exported.get('config',{}).get('format')=='ai-passport-assistant-config' and 'device' not in exported['config'],exported.get('config'))
+        check('config_export_button','配置备份' in get('/') and 'exportConfig()' in get('/'))
+        config=dict(exported.get('config',{}),settings={'ip_location_allowed':True})
+        post('/api/assistant',{'action':'import','config':config})
+        check('config_import',get('/api/assistant')['ip_location'] is True)
+        try:post('/api/assistant',{'action':'import','config':{'format':'other'}});bad=None
+        except urllib.error.HTTPError as error:bad=error.code
+        check('config_import_rejects_bad_file',bad==400,bad)
         try:get('/api/state');offline=None
         except urllib.error.HTTPError as error:offline=error.code
         check('badge_apis_wait_for_badge',offline==503,offline)

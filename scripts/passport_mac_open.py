@@ -24,7 +24,7 @@ FOLDERS = [Path('/Applications'), Path('/Applications/Utilities'), Path('/System
            Path('/System/Applications/Utilities'), Path.home()/'Applications']
 EXTRA = [Path('/System/Library/CoreServices/Finder.app')]
 ALIASES = {'谷歌浏览器': 'Google Chrome', '谷歌': 'Google Chrome', '浏览器': 'Google Chrome', '微信': 'WeChat',
-           '飞书': 'Lark', '钉钉': 'DingTalk', '腾讯会议': 'TencentMeeting', 'qq音乐': 'QQMusic', '终端': 'Terminal',
+           '钉钉': 'DingTalk', '腾讯会议': 'TencentMeeting', 'qq音乐': 'QQMusic', '终端': 'Terminal',
            '访达': 'Finder', 'vscode': 'Visual Studio Code', '火狐': 'Firefox', '网易云音乐': 'NeteaseMusic'}
 
 

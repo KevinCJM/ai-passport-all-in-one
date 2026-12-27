@@ -29,6 +29,41 @@ enum class LivePhase : uint8_t { Loading, Ready, Error };
 enum class HomeScreen : uint8_t { Weather, Card, Photo, Count };
 enum class SlideKey : uint8_t { Previous, Next, Start, Black, End };
 struct Profile { const char* id; const char* title; uint32_t workspace; bool audio; bool ble; const char* label{}; };
+// 网易云音乐: rows published by the device (at most kNeteaseRows at a time); view 0 login, 1 lists, 2 tracks, 3 player.
+// Protocol adapted from passport-os (MIT License); the shared renderer only sees these plain rows.
+struct NeteaseRow { char name[72]; char note[36]; };
+struct NeteaseView {
+    static constexpr unsigned kRows = 10;
+    std::array<NeteaseRow, kRows> rows{};
+    char lyrics[4][96]{};
+    char qr[176]{}, nick[32]{}, status[48]{};
+    uint16_t start{}, total{};
+    uint8_t count{}, view{}, lyricLine{255}, shuffle{};
+    uint32_t pos{}, dur{};
+};
+// 喜马拉雅: rows published by the device (at most kRows at a time); view 0 login, 1 albums, 2 tracks, 3 player.
+struct XimalayaRow { char name[72]; char note[36]; };
+struct XimalayaView {
+    static constexpr unsigned kRows = 10;
+    std::array<XimalayaRow, kRows> rows{};
+    char qr[176]{}, nick[32]{}, status[48]{}, detail[72]{};
+    uint16_t start{}, total{};
+    uint8_t count{}, view{};
+    uint32_t pos{}, dur{};
+};
+// WorkBuddy 伴生控制台 (workbuddy_link): status/credit/approval/ask pushed by the official wb_app over TCP 8266
+// (UDP 8267 discovery). Views: 0 积分额度, 1 会话列表, 2 任务运行, 3 危险审批, 4 设备作答.
+struct WbTask { char state[12]; char name[64]; char model[24]; char msg[64]; float credit; };
+struct WbView {
+    static constexpr unsigned kTasks = 3, kOpts = 6;
+    std::array<WbTask, kTasks> tasks{};
+    char tool[32]{}, hint[256]{}, text[128]{}, note[64]{}, status[24]{};
+    char opts[kOpts][32]{};
+    float remain{}, total{};
+    int32_t approvalId{}, askId{}, elapsed{};
+    uint8_t count{}, view{}, optCount{}, ans{}, multi{}, battery{};
+    bool creditKnown{}, online{}, failed{};
+};
 const Profile& profile(App app);
 // Name under the menu icon: at most four characters.
 inline const char* menuLabel(App app) { return profile(app).label ? profile(app).label : profile(app).title; }
@@ -119,6 +154,15 @@ struct Model {
     // podcastEpAsc: the page is oldest first (the program's 正序); long Up in 选期 sets podcastEpFlip to flip it.
     static constexpr unsigned kPodcastPage=10;
     bool podcastEpisodes{},podcastEpAsc{},podcastEpFlip{};uint8_t podcastEpCount{},podcastEpIndex{};uint16_t podcastEpFirst{},podcastEpTotal{},podcastEpPage{},podcastEpPick{};
+    // 网易云: one pending operation from the keys ("qr", "lists", "list:N", "page:N", "play:N", "toggle", "next",
+    // "prev", "shuffle", "logout"), consumed by LiveServices::tick; neteaseRow is the selected row of the current page.
+    char neteaseOp[32]{};uint8_t neteaseRow{};uint16_t neteaseBase{};
+    // 喜马拉雅: one pending operation from the keys ("qr", "refresh", "lists", "lists:N", "list:N", "page:N",
+    // "play:N", "toggle", "next", "prev", "logout", "back:tracks"), consumed by LiveServices::tick.
+    char ximalayaOp[32]{};uint8_t ximalayaRow{};uint16_t ximalayaBase{};
+    // WorkBuddy: keys leave an operation for the device link task in wbOp; wbRow, wbScroll and wbMask are the local
+    // selection (approval highlight, ask option, command scroll, multi-select mask).
+    char wbOp[24]{};uint8_t wbRow{},wbScroll{},wbMask{};
     WordDeck words; WordSession wordSession;
     // PPT page: the talk timer runs while the page is open; the device reports whether the key reached the computer.
     bool slidesPressed{},slidesFailed{},slidesReady{};uint64_t slidesStarted{};SlideKey slidesLast{};
@@ -202,6 +246,9 @@ struct Model {
         // 中英翻译: what was said and its translation (toEnglish: Chinese was said), by engine 1 腾讯翻译君 / 2 MyMemory
         // (0: it failed); at is when it arrived (monotonic seconds).
         struct{char source[512],result[768];bool toEnglish;uint8_t engine;uint64_t at;} translation;
+        NeteaseView netease;
+        XimalayaView ximalaya;
+        WbView wb;
     } page{};
     // 财经新闻: page.news from the native fetch (liveLines[0] holds the index quotes).
     uint8_t newsCount{},newsIndex{};
@@ -522,7 +569,6 @@ public:
     void key(Key key, uint64_t now);
     void poll();
     void tick(uint64_t now);
-    bool codexNotice(const char* text);
     bool post(Event event);
     void connection(bool configuredSession, uint64_t now);
     void suspended(bool value) { suspended_ = value; }

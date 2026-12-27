@@ -12,6 +12,12 @@
 
 struct cJSON;
 namespace passport {
+// One static arena shared by the NetEase and Ximalaya sessions: only one native service runs at a time (poll()
+// deletes the old task before starting the next), so both would otherwise hold ~11 KiB and ~7 KiB of .bss side
+// by side while the other streams music. Placement-new in each service; the heap keeps the second block free.
+constexpr size_t kServiceSessionArena=12*1024;
+void* serviceSessionArena();
+
 // 中英翻译: what was heard and its translation (toEnglish: Chinese was heard), by engine 1 腾讯翻译君 / 2 MyMemory, 0 none.
 struct TranslationText{char source[600],result[900];bool toEnglish;uint8_t engine;};
 // 小智 MCP: open the page named, then (text not empty) say text to it as if heard there; or (op) list what a kind
@@ -19,7 +25,9 @@ struct TranslationText{char source[600],result[900];bool toEnglish;uint8_t engin
 struct McpJob{enum Op:uint8_t{Open,List,Delete,Update,Control,Query};char page[32],text[128],action[32];Op op;unsigned index;int value;};
 void voiceTimes(char* out,size_t size,bool log);  // the last cloud session's start-up times (ms), for /status
 class NativeServices {
+public:
     struct Job{App app{};uint32_t generation{},request{};char operation[32]{};};  // 32: 高铁查询's "t:<train>:<day>:<from>:<to>"
+private:
     using Reply=bool(*)(void*,const char*);
     AudioPipe& audio_;Reply reply_;void* context_;
     QueueHandle_t actions_{};TaskHandle_t task_{};
@@ -71,10 +79,8 @@ class NativeServices {
     // 自选股 and 所在城市: the phrase heard, which this task looks up itself; what came of it goes out with the next
     // update as "notice" (and "select": the security added, "city": the city set).
     char spoken_[160]{},notice_[160]{},city_[80]{};int select_{-1};
-    char sayText_[256]{};  // 飞书提醒: the message to read aloud, set before its "say" request
-    void sayText();
     void addStock(const char*);void macro();void setCity(const char*);void locate();
-    void work();void home();void chat();void media();void podcast();void words();void news();void rates();void history();void daily();void quake();void hacker();void quiz();void forecast();void stock();void typhoon();void train();bool trainFetch();void homeTrain();int16_t trainLate(const char* station,uint32_t date,unsigned minutes,bool leaving);void hot();bool newsList();void memo();void translate();void sayTranslation();bool hotBoard();bool air(double,double,WeatherForecast&);bool warnings(const MediaPrefs&,WeatherWarning*,uint8_t&,unsigned);bool warningText(const char*,char*,size_t);
+    void work();void home();void chat();void media();void podcast();void words();void news();void rates();void history();void daily();void quake();void hacker();void quiz();void forecast();void stock();void typhoon();void train();bool trainFetch();void homeTrain();int16_t trainLate(const char* station,uint32_t date,unsigned minutes,bool leaving);void hot();bool newsList();void memo();void translate();void sayTranslation();bool hotBoard();bool air(double,double,WeatherForecast&);bool warnings(const MediaPrefs&,WeatherWarning*,uint8_t&,unsigned);bool warningText(const char*,char*,size_t);void netease();void ximalaya();
     bool playMp3(esp_http_client_handle_t client,uint8_t* bytes,size_t size,int count);
     // 财经新闻 while its page is open (the task's own block): publish() sends the six titles and item newsIndex_
     // in full, which stays under the 2 KiB message (a longer one is dropped, leaving the page loading).
@@ -139,10 +145,11 @@ public:
     void mcpDone(bool ok){mcpOk_=ok;mcpWaiting_=false;}
     // 自选股 for 小智 MCP: its list (index 0), or delete its index-th (from 1). Only media NVS: any task.
     bool stockItems(unsigned index,char* out,size_t size);
-    void speakText(const char* text);  // before LiveServices asks 飞书提醒's "say"
     const TranslationText* translated()const{return translated_.load()?&page_.translation:nullptr;}
     void translationTaken(){translated_=false;}
     bool busy()const{return task_||pendingReady_;}
+    void replyRaw(const char* json){if(reply_)reply_(context_,json);}  // 网易云 service envelope
+    bool isCancelled()const{return cancelled();}
     // The home page keeps Bluetooth up; its job asks for the memory only when it really goes online (HTTPS).
     bool online()const{return online_;}
     bool allowLocation(bool);
