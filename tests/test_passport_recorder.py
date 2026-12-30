@@ -251,13 +251,16 @@ class WifiRecorderTests(TestCase):
         first = bytes(range(160))
         second = b'\xaa' * 40
         self.recorder.wifi_frame(self.packet(2, 2, first))
-        self.recorder.handle({'report': 2, 'hex': self.packet(2, 3, second).hex()})
-        self.recorder.wifi_frame(self.packet(3, 4))
+        # A late BLE copy of the report WiFi just delivered must not count as a gap or move the sequence on.
+        self.recorder.handle({'report': 2, 'hex': self.packet(2, 2, second).hex()})
+        self.assertEqual(self.recorder.stats['gaps'], 0)
+        self.recorder.wifi_frame(self.packet(3, 3))
         files = list(recordings_dir().glob('*.wav'))
         self.assertEqual(len(files), 1)
         with wave.open(str(files[0]), 'rb') as wav:
             self.assertEqual(wav.readframes(wav.getnframes()), first)
         self.assertEqual(self.pushed[-1]['value'], 'saved')
+        self.assertEqual(self.recorder.stats['gaps'], 0)
 
     def test_wifi_loss_falls_back_to_ble_without_breaking_the_file(self):
         self.recorder.stats['transport'] = 'WiFi'

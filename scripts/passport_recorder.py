@@ -257,6 +257,7 @@ class Recorder:
         self.wifi = None
         self.wifi_stop = threading.Event()
         self.wifi_thread = None
+        self.report_lock = threading.Lock()  # BLE polling and the WiFi receiver deliver reports on two threads
         self.context = None
         self.session = None
         self.expected = None
@@ -430,6 +431,10 @@ class Recorder:
 
     def handle_report(self, raw, from_wifi=False):
         """Decodes one 176-byte report, whether it arrived over WiFi (8268) or BLE notifications."""
+        with self.report_lock:
+            self._handle_report(raw, from_wifi)
+
+    def _handle_report(self, raw, from_wifi):
         if len(raw) != 176:
             raise ValueError('invalid C3 HID audio report')
         kind, generation, session, sequence, length = struct.unpack_from('<BIIHB', raw)
@@ -460,14 +465,14 @@ class Recorder:
         if self.session is None or session != self.session:
             self.stats['stale_reports'] = self.stats.get('stale_reports', 0) + 1
             return
+        if kind == 2 and not from_wifi and self.stats['transport'] == 'WiFi':
+            return  # WiFi carries the audio; ignore any late BLE duplicate before it touches the sequence count
         if sequence != self.expected:
             # A lost report is ~19 ms of audio: count the gap and carry on with the next one that arrived.
             self.stats['sequence_errors'] += 1
             self.stats['gaps'] += 1
         self.expected = (sequence + 1) & 65535
         if kind == 2:
-            if not from_wifi and self.stats['transport'] == 'WiFi':
-                return  # WiFi carries the audio; ignore any late BLE duplicate during a transport switch
             data = raw[12:12 + length]
             if self.encoding:
                 if len(data) < 6:

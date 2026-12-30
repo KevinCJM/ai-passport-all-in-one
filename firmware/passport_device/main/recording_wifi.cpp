@@ -6,6 +6,7 @@
 #include "startup_object.hpp"
 #include "esp_netif.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "lwip/sockets.h"
 #include <cerrno>
@@ -16,6 +17,13 @@ namespace passport {
 RecordingWifi& recordingWifi=startupObject<RecordingWifi>();
 namespace {
 constexpr uint16_t kPort=8268;
+// Serializes tick() (closing a dead client) with send() on the audio task, so a descriptor is never closed or
+// reused under a send in progress. A static binary semaphore: cheaper than std::mutex on this size-constrained app.
+SemaphoreHandle_t gLock=nullptr;
+StaticSemaphore_t gLockStorage{};
+void lock(){ if(gLock) xSemaphoreTake(gLock,portMAX_DELAY); }
+void unlock(){ if(gLock) xSemaphoreGive(gLock); }
+struct Lock{ Lock(){lock();} ~Lock(){unlock();} };
 bool nonBlocking(int fd){
     const int flags=fcntl(fd,F_GETFL,0);
     return flags>=0 && fcntl(fd,F_SETFL,flags|O_NONBLOCK)==0;
@@ -33,6 +41,7 @@ void run(void*){
 }
 void RecordingWifi::start(){
     if(started_.exchange(true)) return;
+    if(!gLock){gLock=xSemaphoreCreateBinaryStatic(&gLockStorage);if(gLock)xSemaphoreGive(gLock);}
     if(xTaskCreate(run,"rec_wifi",3072,this,2,nullptr)!=pdPASS) started_=false;
 }
 void RecordingWifi::network(bool up){
@@ -41,6 +50,7 @@ void RecordingWifi::network(bool up){
     start();
 }
 void RecordingWifi::tick(){
+    Lock guard;
     const bool on=network_.load(std::memory_order_acquire) && active_.load(std::memory_order_acquire);
     if(!on){
         closeClient(client_);
@@ -82,14 +92,16 @@ void RecordingWifi::tick(){
 }
 bool RecordingWifi::send(const uint8_t* frame,size_t size){
     if(size>256) return false;
-    const int fd=client_.load(std::memory_order_acquire);
-    if(fd<0) return false;
     uint8_t wire[2+256];
     wire[0]=size>>8; wire[1]=size&255;
     if(size) memcpy(wire+2,frame,size);
+    const size_t total=2+size;  // only the length prefix and the frame itself, never the rest of the buffer
+    Lock guard;
+    const int fd=client_.load(std::memory_order_acquire);
+    if(fd<0) return false;
     size_t sent=0;
-    while(sent<sizeof(wire)){
-        const ssize_t n=::send(fd,wire+sent,sizeof(wire)-sent,MSG_DONTWAIT);
+    while(sent<total){
+        const ssize_t n=::send(fd,wire+sent,total-sent,MSG_DONTWAIT);
         if(n>0){sent+=static_cast<size_t>(n);continue;}
         if(n<0 && errno==EINTR) continue;
         int expected=fd;
