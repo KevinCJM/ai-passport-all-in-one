@@ -1,4 +1,5 @@
-"""电子书 on the computer: the whole txt stays here; the badge keeps a 1 MB window of it and reads from that.
+"""电子书 on the computer: the whole txt stays next to the assistant ("电子书" folder); the badge keeps a 2 MB window
+of the current book in its flash and reads from that.
 
 The assistant tidies the text (paragraphs indented by two full-width spaces, blank lines dropped, characters the badge's
 font lacks shown as □) and cuts its UTF-8 into 4 KiB chunks, one flash sector each, at paragraph ends where it can. The
@@ -17,15 +18,41 @@ Protocol (POST /book over USB or the BLE companion, ≤ 2 KB a request):
 import json
 import os
 import re
+import shutil
 import threading
 import time
 import zlib
 from pathlib import Path
 
+from passport_paths import app_folder, user_data
+
 CHUNK, HEAD = 4096, 16       # one flash sector; its 16-byte header is written by the badge
 KEEP = 16                    # chunks kept behind the one being read (64 KB, about 100 pages)
 PART = 1800                  # UTF-8 bytes of JSON-encoded text a request carries (BLE requests are 2304 bytes at most)
 INDENT = '　　'
+
+
+def adopt_legacy(folder):
+    """Moves the shelf 0.1.44 and older kept in AppData into the assistant's folder once, so books carry over and a
+    synced assistant folder brings them to the other computers. The index goes last: a cut-off copy is tried again."""
+    try:
+        legacy = user_data() / '电子书'
+        if legacy.resolve() == folder.resolve() or (folder / 'books.json').exists() or not (legacy / 'books.json').exists(): return
+        for path in legacy.iterdir():
+            if path.is_file() and path.suffix in ('.txt', '.json') and path.name != 'books.json' and not (folder / path.name).exists():
+                shutil.copy2(path, folder / path.name)
+        shutil.copy2(legacy / 'books.json', folder / 'books.json')
+    except OSError:
+        pass
+
+
+def books_dir():
+    """The e-book shelf in a "电子书" folder right next to the assistant, so it travels with the assistant folder."""
+    override = os.environ.get('PASSPORT_BOOKS_DIR')
+    folder = Path(override) if override else app_folder() / '电子书'
+    folder.mkdir(parents=True, exist_ok=True)
+    if not override: adopt_legacy(folder)
+    return folder
 
 
 def decode(raw):
@@ -130,7 +157,8 @@ class Books:
         if current and badge.get('id') == current and badge['hi'] > badge['lo']:
             chunks = self.chunks(current); size = sum(c[1] for c in chunks) or 1; last = chunks[badge['hi'] - 1]
             cached = [round(chunks[badge['lo']][0] * 100 / size, 1), round((last[0] + last[1]) * 100 / size, 1)]
-        return {'current': current, 'books': sorted(books, key=lambda b: -b['added']), 'badge': badge, 'cached': cached, **self.stats}
+        return {'current': current, 'books': sorted(books, key=lambda b: -b['added']), 'badge': badge, 'cached': cached,
+                'folder': str(self.folder), **self.stats}
 
     def due(self, status):
         """Whether the badge's book (its /status "book": [id, place, lo, hi]) needs a sync; at most once a second."""

@@ -417,7 +417,7 @@ button:hover{border-color:var(--accent)}button.primary{background:var(--accent);
 <div class=actions><button onclick="macRow()">＋ 添加一条</button><button class=primary onclick="saveMac()">保存</button><span id=macResult class=out></span></div>
 <h3>胸牌最近听到的</h3><p class=hint>没打开对的程序，可以把听到的词设为口令。</p><div id=macHeard class=rows></div></section>
 
-<section id=book><h2>电子书</h2><p class=muted>上传 txt（UTF-8、GBK 都行），胸牌「电子书」页就能读：上下键翻页，长按上键字变大、长按下键字变小（4 档，换字号后从同一处接着排）。整本书留在电脑上，胸牌只放 1 MB（约 33 万字）。每次胸牌连上电脑（USB 或蓝牙），先删掉早已读过的部分（留下最近读过的 64 KB 可以往回翻），再补上后面没读的，一直保持 1 MB。胸牌上读到哪里会记回电脑。</p>
+<section id=book><h2>电子书</h2><p class=muted>上传 txt（UTF-8、GBK 都行），胸牌「电子书」页就能读：上下键翻页，长按上键字变大、长按下键字变小（4 档，换字号后从同一处接着排）。整本书留在电脑上助手目录下的电子书文件夹里（换电脑时跟着助手文件夹一起带走，不用重新上传）；胸牌只放 2 MB（约 66 万字），每次胸牌连上电脑（USB 或蓝牙），先删掉早已读过的部分（留下最近读过的 64 KB 可以往回翻），再补上后面没读的，一直保持 2 MB。胸牌上读到哪里会记回电脑。文件保存在助手目录下的 <span id=bkFolder class=hint></span>。</p>
 <div class=row><input type=file id=bkFile accept=".txt,text/plain"><button onclick="bkUpload()">上传并在胸牌上读</button><span id=bkResult class=out></span></div>
 <p id=bkState class=hint></p>
 <h3>书架</h3><div id=bkList class=rows></div></section>
@@ -507,6 +507,7 @@ macLoad();
 
 async function bkLoad(){try{const r=await (await fetch('/api/books')).json();const now=r.books.find(x=>x.id==r.current);
  const pct=x=>(x.place*100/x.size).toFixed(1)+'%';
+ if(r.folder)$('#bkFolder').textContent=r.folder;
  $('#bkState').textContent=!now?'还没选书':r.cached?('胸牌上存着全书的 '+r.cached[0]+'%–'+r.cached[1]+'%，读到 '+pct(now)+(r.error?' · 同步出错：'+r.error:'')):'等胸牌连上电脑后开始同步「'+now.title+'」'+(r.error?' · 同步出错：'+r.error:'');
  $('#bkList').replaceChildren(...r.books.map(x=>{const d=document.createElement('div');d.className='row';const s=document.createElement('span');s.textContent=(x.id==r.current?'▶ ':'')+x.title+' · 约 '+Math.max(1,Math.round(x.size/30000))+' 万字 · 读到 '+pct(x);
   const read=document.createElement('button');read.textContent='在胸牌上读';read.disabled=x.id==r.current;read.onclick=()=>bkAct('read',x.id);

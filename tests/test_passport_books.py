@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import TestCase
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from passport_books import Books, CHUNK, HEAD, KEEP, pack, parts, tidy
+from passport_books import Books, CHUNK, HEAD, KEEP, books_dir, pack, parts, tidy
 
 
 class Badge:
@@ -87,3 +87,46 @@ class BooksTests(TestCase):
             books.choose(identity); sync()
             self.assertEqual((badge.meta['id'], badge.place), (identity, len(raw) - 10))
             self.assertEqual(books.state()['cached'][1], 100.0)
+
+
+class BooksFolderTests(TestCase):
+    def test_shelf_lives_next_to_the_assistant(self):
+        import os
+        from unittest.mock import patch
+        import passport_books
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop('PASSPORT_BOOKS_DIR', None)
+                with patch.object(passport_books, 'app_folder', return_value=tmp / 'AI Passport Assistant'), \
+                     patch.object(passport_books, 'user_data', return_value=tmp / 'roaming' / 'AI Passport'):
+                    folder = books_dir()
+            self.assertEqual(folder, tmp / 'AI Passport Assistant' / '电子书')
+            self.assertTrue(folder.is_dir())
+            self.assertEqual((folder.parent.name, folder.name), ('AI Passport Assistant', '电子书'))
+            books = Books(folder); books.add('书.txt', '正文'.encode())
+            self.assertEqual(books.state()['folder'], str(folder))
+
+    def test_old_appdata_shelf_is_copied_once_into_the_assistant_folder(self):
+        import os
+        from unittest.mock import patch
+        import passport_books
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            legacy = tmp / 'roaming' / 'AI Passport' / '电子书'; legacy.mkdir(parents=True)
+            book = Books(legacy); book.add('旧书.txt', '从前有座山。'.encode())
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop('PASSPORT_BOOKS_DIR', None)
+                with patch.object(passport_books, 'app_folder', return_value=tmp / 'AI Passport Assistant'), \
+                     patch.object(passport_books, 'user_data', return_value=tmp / 'roaming' / 'AI Passport'):
+                    folder = books_dir()
+                    copied = Books(folder)
+                    self.assertEqual(copied.index['current'], book.index['current'])
+                    self.assertEqual([b['title'] for b in copied.state()['books']], ['旧书'])
+                    identity = copied.index['current']
+                    self.assertEqual((folder / ('%d.txt' % identity)).read_text(encoding='utf-8'), '　　从前有座山。')
+                    # A shelf of its own is never overwritten by the old one.
+                    copied.add('新书.txt', '新的内容。'.encode())
+                    books_dir()
+                    self.assertEqual(sorted(b['title'] for b in Books(folder).state()['books']), ['新书', '旧书'])
+            self.assertTrue((legacy / 'books.json').exists())   # the old shelf is left as it was

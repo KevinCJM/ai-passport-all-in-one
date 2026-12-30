@@ -25,7 +25,7 @@ from passport_recorder import Recorder,RECORDER_APP
 from passport_guard import Guard
 from passport_ledger import Ledger
 from passport_health import Health
-from passport_books import Books
+from passport_books import Books, books_dir
 from passport_mac_open import MacOpener
 from passport_computer_link import LinkBusy
 from passport_paths import live_data, user_data, helper, PACKAGED, RESOURCES, ffmpeg
@@ -63,7 +63,7 @@ class Services:
         self.guard=None;self.guard_context=None
         self.ledger=Ledger(user_data()/'记账.csv')
         self.health=Health(user_data()/'健康.csv')
-        self.books=Books(user_data()/'电子书')
+        self.books=Books(books_dir())
         self.mac=MacOpener(lambda:self.settings.get('mac_app_aliases',{}))
         if getattr(simulator,'physical_device',False):
             self.audio.endpoint=simulator.audio_endpoint;self.audio.token=simulator.token;self.audio.force_reconnect=True;self.audio.playback=False
