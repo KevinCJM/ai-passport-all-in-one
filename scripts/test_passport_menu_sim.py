@@ -84,6 +84,7 @@ def main():
     if ENGLISH:  # percent-encoded by the firmware (the emulator wants ASCII lines); a cut-off tail may not decode
         from urllib.parse import unquote
         (OUT/'i18n-missing.txt').write_text(''.join(sorted({unquote(l[10:],errors='replace').replace('\n','|')+'\n' for l in log.splitlines() if l.startswith('I18N_MISS ')})),encoding='utf-8')
+        (OUT/'layout.txt').write_text(''.join(sorted({unquote(l,errors='replace')+'\n' for l in log.splitlines() if l.startswith(('UI_CUT ','UI_OVERLAP '))})),encoding='utf-8')
     assert proc.returncode==0 and not failures,failures or log[-4000:]
     for marker in ('SIM_BOOT_OK suite','NETWORK_OK real_wifi_driver=1','SUITE_PASS','SUITE_DONE','menu_layout_categories_continuous_custom_order_hidden_voice_nvs_and_recovery'):assert marker in log,marker
     for frame in ('menu_continuous_top','menu_continuous_scroll','menu_custom_finance','menu_custom_daily','menu_settings_only'):assert frame in frames,frame

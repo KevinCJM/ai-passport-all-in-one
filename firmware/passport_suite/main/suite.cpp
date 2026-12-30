@@ -282,11 +282,7 @@ bool Runtime::init(SystemSettings& settings) {
     SettingsStore::loadMenu(menuLayout_);menuView_.build(menuLayout_);ensureMenuSelection();
     const auto screen = SettingsStore::loadByte("home_screen");
     model.wakeWord = SettingsStore::loadByte("wake_word") == 1;
-#ifdef PASSPORT_SIM_ENGLISH
-    uiLanguage = Language::English;
-#else
-    uiLanguage = SettingsStore::loadByte("language") == 1 ? Language::English : Language::Chinese;
-#endif
+    uiLanguage = SettingsStore::loadByte("language", uint8_t(kDefaultLanguage)) == 1 ? Language::English : Language::Chinese;
     model.voiceJump = SettingsStore::loadByte("jump_off") != 1;  // stored as off, so a badge that never saved it has it on
     model.macOpen = SettingsStore::loadByte("mac_off") != 1;
     model.usbAwake = SettingsStore::loadByte("usb_dim") != 1;
@@ -1122,7 +1118,7 @@ int Runtime::voiceControl(const char* action, const char* text, int value, char*
         if (strncmp(action, w.name, n) || (strcmp(action + n, "开") && strcmp(action + n, "关"))) continue;
         const bool on = !strcmp(action + n, "开");
         if (!SettingsStore::saveByte(w.key, w.storedOff ? !on : on)) return fail("保存失败");
-        *w.on = on; snprintf(out, size, "%s已%s", w.name, on ? "打开" : "关闭"); return 1;
+        *w.on = on; snprintf(out, size, on ? "%s已打开" : "%s已关闭", w.name); return 1;  // two formats: "%s已%s" also matched news and notes in English
     }
     if (is("息屏时间")) {
         if (value < 1 || value > 1440) return fail("息屏时间要在 1-1440 分钟之间");

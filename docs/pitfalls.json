@@ -293,17 +293,23 @@
         "Windows 默认 GBK，读 passport_menu.js 等 UTF-8 文件报错",
         "窗口版 exe 每启动一个助手子进程就弹一个控制台窗口",
         "Windows USB 能找到端口却一直连不上：桥接 socket 留着 connect 的 1 秒超时，链路空闲 1 秒就被拆掉重连",
-        "Windows「电脑状态」每次都显示「连接已断开，请重试」：monitor 调了 Unix 才有的 os.getloadavg"
+        "Windows「电脑状态」每次都显示「连接已断开，请重试」：monitor 调了 Unix 才有的 os.getloadavg",
+        "Windows 电子书上传 PermissionError：数据文件夹用 0o700 创建，以管理员身份运行过后普通运行没有权限",
+        "Windows 走蓝牙时离座锁屏显示「未连接电脑」：guard_loop 只在 USB 或有 RSSI 时推送状态"
       ],
       "trigger_actions": [
         "修改 passport_computer_link.SerialBridge、guard_rssi、打包选项或子进程启动方式"
       ],
       "related_paths": [
         ".github/workflows/windows-assistant.yml",
+        "firmware/passport_device/main/board.cpp",
         "scripts/build_passport_assistant_windows.py",
         "scripts/passport_ai_sessions.py",
         "scripts/passport_assistant.py",
+        "scripts/passport_books.py",
         "scripts/passport_computer_link.py",
+        "scripts/passport_guard.py",
+        "scripts/passport_paths.py",
         "scripts/passport_services.py",
         "tests/test_passport_services.py",
         "tests/test_passport_windows.py"
@@ -316,7 +322,9 @@
       ],
       "check_before_edit": [
         "SerialBridge.poll 在任一端结束时都要关串口和网关",
-        "Windows 上 guard_rssi 返回 'usb'",
+        "Windows 上 guard_rssi 蓝牙连着返回 'usb'，断开返回 'down'（不锁屏也不防锁屏），不能返回 None",
+        "新建数据文件夹用 passport_paths.private_folder，不直接传 mode=0o700",
+        "胸牌发给电脑的命令 20 秒后作废（board::nextEvent），和页面、「打开电脑程序」的超时一致；重新连上后靠 refresh_service 再请求",
         "打包时 --python-option 'X utf8'，源码运行设 PYTHONUTF8=1",
         "main() 在 Windows 给 Popen 默认 CREATE_NO_WINDOW",
         "Mac 仍由网关直接打开 /dev/cu.*（TIOCEXCL），桥接只在 Windows",
@@ -502,6 +510,42 @@
       "safe_observation_methods": [
         "scripts/test_device_parsers.cpp（文件头有编译命令）",
         "curl --noproxy '*' --resolve 逐个地址测"
+      ]
+    },
+    {
+      "id": "P12",
+      "title": "plain_http_service_moved_to_https",
+      "severity": "high",
+      "confidence": "high",
+      "risk_codes": [
+        "external_source_degraded",
+        "idf_redirect_scheme"
+      ],
+      "symptoms": [
+        "汇率一直「获取失败」：2026-12 起 http://open.er-api.com 跳转到官网首页，https 仍正常",
+        "翻译备用接口 http://api.mymemory.translated.net 跳转到 https"
+      ],
+      "trigger_actions": [
+        "修改 NativeServices::fetch，或新增、更换联网接口"
+      ],
+      "related_paths": [
+        "firmware/passport_device/main/native_services.cpp",
+        "firmware/passport_suite/main/network_policy.hpp"
+      ],
+      "affected_modules": [
+        "xiaozhi_identity"
+      ],
+      "blast_radius": [
+        "所有经过 fetch 的联网页面"
+      ],
+      "check_before_edit": [
+        "ESP-IDF 6.1 的 esp_http_client 从 http 跳到 https 时沿用旧的明文连接，服务器回 400；fetch 改用同一地址的 https 重新请求",
+        "fetch 只收状态码 200 的正文，跳转页不能混进缓冲",
+        "openStream 和手机配置页有各自的 HTTP 客户端，不走 fetch，没有这层处理"
+      ],
+      "safe_observation_methods": [
+        "curl -s -o /dev/null -w '%{http_code} %{redirect_url}' 逐个接口探测",
+        "把 fetch 取出来放进 C3 模拟器小工程，连真实服务器对比"
       ]
     }
   ]

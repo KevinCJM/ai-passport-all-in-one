@@ -13,11 +13,20 @@ target_sources(${COMPONENT_LIB} PRIVATE "netease_service.cpp" "netease/netease_a
 # 喜马拉雅 (own app, independent of 播客): PC-client v3 track page + AES-encrypted MP3_64 CDN link.
 target_sources(${COMPONENT_LIB} PRIVATE "ximalaya_service.cpp" "ximalaya/ximalaya_api.cc")
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_panic_handler")
+# 语音唤醒's model, built into the app by tool_tasks.cpp (.incbin).
+idf_build_get_property(PYTHON PYTHON)
+set(SR_MODEL "${CMAKE_CURRENT_LIST_DIR}/../components/espressif__esp-sr/model")
+execute_process(COMMAND ${PYTHON} -I "${SR_MODEL}/pack_model.py" -m "${SR_MODEL}/wakenet_model" -o "${CMAKE_BINARY_DIR}/srmodels.bin" OUTPUT_QUIET COMMAND_ERROR_IS_FATAL ANY)
+set_source_files_properties("tool_tasks.cpp" PROPERTIES COMPILE_OPTIONS "-Wa,-I${CMAKE_BINARY_DIR}" OBJECT_DEPENDS "${CMAKE_BINARY_DIR}/srmodels.bin")
 # codec_memory.cpp replaces esp_audio_codec's weak allocators; nothing else references it, so pull it in.
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,-u,media_lib_module_malloc")
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wall -Wextra -Werror)
 # The pages' drawing code, like LVGL itself (suite_lvgl), is built for speed.
 set_source_files_properties("${SUITE}/ui.cpp" "${SUITE}/home_ui.cpp" "${SUITE}/status_bar.cpp" PROPERTIES COMPILE_OPTIONS "-O2;-Wno-format-truncation")  # -O2 sees more snprintf cuts; they are meant
 target_compile_definitions(${COMPONENT_LIB} PRIVATE PASSPORT_DEVICE=1)
+# DEFAULT_ENGLISH=1 scripts/build_passport_suite.sh device: English until 中文 is chosen (i18n.hpp).
+if(PASSPORT_DEFAULT_ENGLISH)
+  target_compile_definitions(${COMPONENT_LIB} PRIVATE PASSPORT_DEFAULT_ENGLISH=1)
+endif()
 # The fixed-point echo loop must share one C3 core with Opus in real time.
 set_source_files_properties("${LIVE}/audio_pipe.cpp" PROPERTIES COMPILE_OPTIONS "-O2")

@@ -275,5 +275,8 @@
  "打开录音文件夹": "Open recordings folder",
  "还没有录音文件": "No recordings yet",
  "刷新": "Refresh",
- "删除": "Delete"
+ "删除": "Delete",
+"胸牌上还有上一次配对：在胸牌上取消或等 1 分钟再点「配对」": "An earlier pairing is still open on the badge: cancel it there or wait a minute, then click Pair",
+ "没有权限读写 {}。请退出助手，右键助手选「以管理员身份运行」一次，再退出并正常打开": "No permission to read or write {}. Quit the assistant, right-click it and choose \"Run as administrator\" once, then quit and open it normally",
+ "没有权限读写 {}。请检查这个文件的权限": "No permission to read or write {}. Check this file's permissions"
 }

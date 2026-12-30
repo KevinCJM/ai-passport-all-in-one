@@ -1,7 +1,7 @@
 # ai-passport-all-in-one
 
 AI Passport 胸牌（ESP32-C3、8 MB Flash、无 PSRAM、240×320 屏、三个按键）的自制固件，C++20 + ESP-IDF 6.1 + LVGL 9.5。
-这里是 **0.5.53** 的源码；[最近发布的固件为 0.5.53](https://github.com/KevinCJM/ai-passport-all-in-one/releases/tag/v0.5.53)。
+这里是 **0.5.54** 的源码；[最近发布的固件为 0.5.54](https://github.com/KevinCJM/ai-passport-all-in-one/releases/tag/v0.5.54)。
 
 主页是时钟和天气，默认菜单六页、共 49 项功能（每页 8～9 个，九宫格不溢出）：
 
@@ -15,6 +15,15 @@ AI Passport 胸牌（ESP32-C3、8 MB Flash、无 PSRAM、240×320 屏、三个�
 | 工具 · 设置 | 手电筒、警示灯、随机转盘、移动监控、WiFi探测、二维码、健康记录、系统设置 |
 
 **基本上所有功能都能用语音操作。**喊「你好小智」或在任何页面双击确认键，打开语音指令后直接说：打开哪个功能、调音量和亮度、定闹钟和倒计时、加待办、记账、记健康数据、添加倒数日、换状态牌、算数，或者让 Mac 打开程序。说法不用很标准，胸牌自己听不懂的话会交给小智的大模型理解，再由它调用胸牌的功能（小智 MCP 设备工具）。唤醒开关在「系统设置 › 唤醒与对讲」；小智语音服务需要联网并完成激活。
+
+## 0.5.54 更新：社区安装保留数据，汇率、离座锁屏和电子书修复
+
+- **社区点「安装」不再清空数据**：从这一版起，在社区更新会保留 WiFi、设置、待办、记账、健康记录和语音笔记。语音唤醒模型并进了主程序，安装包不会再写到存数据的区域。从 0.5.53 更新到这一版时就已经生效。
+- **汇率一直获取失败**：汇率网站关闭了不加密的访问，改用加密连接。中英翻译的备用接口也是同样的问题，一起修了。以后别的网站也这样改时，胸牌会自动换加密连接再试一次。
+- **电脑突然锁屏**：发给电脑的命令（立即锁屏、打开电脑程序等）20 秒后作废。以前断线时按下的，几分钟后重新连上仍会执行。
+- **Windows 用蓝牙时的离座锁屏页**：直接显示「已连蓝牙」和「测不到信号，不会自动锁屏」，不再误报「未连接电脑」或「USB 连接中」（需配合电脑助手 0.1.31）。Windows 读不到已连接蓝牙设备的信号，所以只能手动锁屏。
+- **English 界面**：修正多处超出屏幕或被截断的文字；另有默认英文的编译选项（海外社区版使用）。
+- **电脑助手 0.1.31**：修复 Windows 上传电子书时提示 PermissionError（以管理员身份运行过助手后出现），旧文件夹在启动时自动修复；Windows 用蓝牙时不再显示「未连接电脑」，人走远、蓝牙断开后也不再让电脑一直亮屏。
 
 ## 0.5.53 更新：我的电台，声音、播客、热榜和配网修复
 
@@ -251,8 +260,8 @@ bash scripts/build_passport_suite.sh device
 编译产物在 `firmware/passport_device/build/`：
 - `bootloader/bootloader.bin`
 - `partition_table/partition-table.bin`
-- `passport_device.bin`
-- `srmodels.bin`，唤醒词模型
+- `passport_device.bin`，应用（唤醒词模型已打包在内）
+- `merged_flash.bin`，以上三个合成的一个文件，从 0x0 写入，社区发布用它
 
 字体已经生成好放在仓库里。只有修改了界面上的汉字，才需要 `pip install pillow` 重新生成。编译脚本检测到 Pillow 就会自动重新生成。
 
@@ -275,8 +284,7 @@ bash scripts/build_passport_suite.sh device
 ```bash
 cd firmware/passport_device/build
 python -m esptool --chip esp32c3 -p PORT -b 921600 write-flash --flash-mode dio --flash-freq 80m --flash-size 8MB \
-  0x0 bootloader/bootloader.bin 0x8000 partition_table/partition-table.bin 0x10000 passport_device.bin \
-  0x670000 srmodels.bin
+  0x0 bootloader/bootloader.bin 0x8000 partition_table/partition-table.bin 0x10000 passport_device.bin
 python -m esptool --chip esp32c3 -p PORT erase-region 0x620000 0x10000   # 清空新的 nvs 分区
 ```
 
@@ -287,7 +295,9 @@ python -m esptool --chip esp32c3 -p PORT -b 921600 write-flash \
   --flash-mode keep --flash-freq keep --flash-size keep 0x10000 passport_device.bin
 ```
 
-`0x670000 srmodels.bin` 只有唤醒词模型变了才需要写。0.5.37 沿用原模型。
+从 0.5.54 起，在社区玩法页直接点「安装」更新也会保留数据：合并固件在 0x410000 之前结束，不会写到身份、电子书、设置和语音笔记（编译脚本会检查）。0.5.53 及更早版本的社区「安装」会清空设置。例外：原厂固件留下的小智连接信息（`legacy_nvs`）仍会被清空，进小智时如果显示激活码，重新激活一次即可；只写 `0x10000` 的升级方式不受影响。
+
+想彻底清空胸牌（比如送人），在社区「客户端 APP」页的「安装本地固件」里连接设备，点「清除设备数据」，再重新安装。
 
 开机后：
 - 按屏幕提示用手机连上胸牌的配网热点，在网页里选择 WiFi；
@@ -295,7 +305,7 @@ python -m esptool --chip esp32c3 -p PORT -b 921600 write-flash \
 
 ## 电脑助手（Mac / Windows）
 
-电脑助手是运行在电脑上的配套程序（源码 `scripts/passport_assistant.py`，当前版本 `0.1.30-preview`）。语音输入、AI 控制器、电脑监控、离座锁屏、飞书提醒、打开电脑程序和 USB 借网等功能，需要电脑上开着助手。胸牌和电脑之间优先走 USB 线，拔线后自动改走蓝牙。
+电脑助手是运行在电脑上的配套程序（源码 `scripts/passport_assistant.py`，当前版本 `0.1.31-preview`）。语音输入、AI 控制器、电脑监控、离座锁屏、飞书提醒、打开电脑程序和 USB 借网等功能，需要电脑上开着助手。胸牌和电脑之间优先走 USB 线，拔线后自动改走蓝牙。
 
 | | Mac | Windows（预览） |
 | --- | --- | --- |
@@ -308,7 +318,7 @@ python -m esptool --chip esp32c3 -p PORT -b 921600 write-flash \
 
 ### 1. 安装
 
-安装包在 [Releases › 电脑助手 0.1.30 预览版](https://github.com/KevinCJM/ai-passport-all-in-one/releases/tag/assistant-v0.1.30-preview)：Mac 下载 `…-macos-arm64.pkg`，Windows 下载 `…-windows-x64.zip`，可用同页的 `SHA256SUMS` 校验。
+安装包在 [Releases › 电脑助手 0.1.31 预览版](https://github.com/KevinCJM/ai-passport-all-in-one/releases/tag/assistant-v0.1.31-preview)：Mac 下载 `…-macos-arm64.pkg`，Windows 下载 `…-windows-x64.zip`，可用同页的 `SHA256SUMS` 校验。
 
 **Mac**：双击 `.pkg` 安装，助手会装进「应用程序」。安装包没有签名和 Apple 公证，双击安装包或第一次打开时如果提示无法验证，到「系统设置 › 隐私与安全性」点「仍要打开」。
 
@@ -393,6 +403,7 @@ python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
 | 一直「等待胸牌连接」 | 插着线时，看胸牌是否开机、是否在主页附近。拔线后，胸牌要在主页或电脑功能页才会打开蓝牙。 |
 | 拔线后连不上蓝牙 | Mac：检查蓝牙权限；系统弹出配对请求时点「连接」。Windows：在「设置 › 蓝牙和设备」里删除旧的 AI-Passport，再进入一次电脑功能页重新配对。 |
 | 语音输入识别了但没打字 | Mac：检查辅助功能权限。Windows：目标窗口如果是以管理员身份运行的，就收不到粘贴，这是 Windows 的限制。胸牌上如果显示验证码，说明「识别小智」还没绑定。 |
+| Windows 电子书上传失败：PermissionError / 没有权限读写 | 助手以前以管理员身份运行过，那次新建的文件平时打不开。用 0.1.31 及以上版本：先退出助手，右键选「以管理员身份运行」一次，再退出并正常打开。 |
 | 网页提示端口 8768 被占用 | 可能已经开着一个助手，或者有其他程序占用了这个端口。助手不能同时运行两个：再打开一次时，Windows 会直接打开已运行助手的网页。 |
 | 要刷机 | 先「暂停助手」或退出助手，释放串口。 |
 

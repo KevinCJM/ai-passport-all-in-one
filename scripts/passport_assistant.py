@@ -19,10 +19,10 @@ import certifi
 
 from passport_computer_link import start_gateway
 from passport_identity import paired_port
-from passport_paths import helper, user_data, PACKAGED
+from passport_paths import access_help, helper, private_folder, repair_access, user_data, PACKAGED
 from passport_i18n import T
 
-VERSION='0.1.40-preview'
+VERSION='0.1.41-preview'
 LABEL='local.ai-passport.assistant'
 WINDOWS=sys.platform=='win32'
 UI_PORT=8768
@@ -102,7 +102,7 @@ def open_file(path):
 
 class Controller:
     def __init__(self,directory=None,device_factory=None):
-        self.directory=Path(directory) if directory else user_data();self.directory.mkdir(parents=True,exist_ok=True,mode=0o700)
+        self.directory=private_folder(Path(directory)) if directory else user_data()
         self.path=self.directory/'device.json';self.factory=device_factory;self.device=None;self.http=None
         self.stop=threading.Event();self.enabled=True;self.lock=threading.Lock();self.pair_mac=None
         self.status='正在启动';self.error='';self.code='';self.candidates=[];self.deps={};self.thread=None;self.paired_mac=None
@@ -273,7 +273,7 @@ class Controller:
         return self._workbuddy(False).action(data)
 
     def allow_ip_location(self,allowed):
-        folder=self.directory/'live';folder.mkdir(exist_ok=True,mode=0o700)
+        folder=private_folder(self.directory/'live')
         path=folder/'settings.json';settings=json.loads(path.read_text()) if path.exists() else {}
         settings['ip_location_allowed']=bool(allowed)
         with os.fdopen(os.open(path,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600),'w') as target:json.dump(settings,target)
@@ -378,7 +378,7 @@ class Controller:
                     # The cause chain is what tells a bond problem from an unreachable badge; once per distinct failure.
                     detail=repr(error)+(' <- '+repr(error.__cause__) if error.__cause__ else '')
                     if detail!=logged:print(time.strftime('%Y-%m-%d %H:%M:%S'),'connect failed:',detail,file=sys.stderr,flush=True);logged=detail
-                    self.disconnect();self.error=str(error) if isinstance(error,(ValueError,ConnectionError,TimeoutError)) else '内部错误：'+type(error).__name__
+                    self.disconnect();self.error=str(error) if isinstance(error,(ValueError,ConnectionError,TimeoutError)) else access_help(error) or '内部错误：'+type(error).__name__
                     self.status='连接未就绪，%d 秒后重试'%min(retry*2,15);retry=min(retry*2,15)
                 self.stop.wait(retry)
             self.disconnect()
@@ -736,6 +736,7 @@ def main():
         if WINDOWS and not args.background and not args.self_test:
             import webbrowser;webbrowser.open(WEB+'#assistant')  # opened again: show the running one
         return
+    if WINDOWS:repair_access(directory)
     if sys.stderr is None:
         # A windowed Windows app has no console, so the BLE diagnostics went nowhere; keep them in assistant.log
         # (the Mac login item already writes there).

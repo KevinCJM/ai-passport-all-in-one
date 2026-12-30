@@ -167,7 +167,7 @@ public:
     bool loadOrCreate(SystemSettings& settings, bool& created);
     // Separate key: the config_v1 blob layout must not change.
     // One-byte system choices kept beside config_v1: "home_screen", "wake_word".
-    static uint8_t loadByte(const char* key);
+    static uint8_t loadByte(const char* key, uint8_t fallback = 0);  // fallback: nothing saved yet
     static bool saveByte(const char* key, uint8_t value);
     static bool loadMenu(MenuLayout& layout);
     static bool saveMenu(const MenuLayout& layout);

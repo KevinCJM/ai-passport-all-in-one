@@ -14,7 +14,13 @@
 #include <iterator>
 namespace passport {
 enum class Language : uint8_t { Chinese, English };
-inline Language uiLanguage = Language::Chinese;  // Runtime::init loads it ("language" in suite_system)
+// The language until one is chosen. DEFAULT_ENGLISH=1 scripts/build_passport_suite.sh device: the overseas build.
+#ifdef PASSPORT_DEFAULT_ENGLISH
+inline constexpr Language kDefaultLanguage = Language::English;
+#else
+inline constexpr Language kDefaultLanguage = Language::Chinese;
+#endif
+inline Language uiLanguage = kDefaultLanguage;  // Runtime::init loads it ("language" in suite_system)
 struct Translation { const char* zh; const char* en; };
 }
 #include "i18n_en.hpp"
@@ -135,10 +141,11 @@ inline const char* parts(const char* text, char* out, size_t capacity) {
 }
 
 #ifdef PASSPORT_SIM_ENGLISH
-// The English simulator logs each text still shown in Chinese once ("I18N_MISS ...").
-inline void reportChinese(const char* shown) {
-    if (uiLanguage != Language::English || !shown || !i18n::chinese(shown)) return;
-    static uint8_t seen[128]; uint32_t h = 2166136261u; for (const char* c = shown; *c; ++c) h = (h ^ uint8_t(*c)) * 16777619u;
+// The English simulator logs a text once per tag: "I18N_MISS ..." still shown in Chinese, "UI_CUT ..." cut off,
+// "UI_OVERLAP ..." drawn over another one (ui.cpp, uiCapture).
+inline void reportText(const char* tag, const char* shown) {
+    static uint8_t seen[128]; uint32_t h = 2166136261u;
+    for (const char* s : {tag, shown}) for (const char* c = s; *c; ++c) h = (h ^ uint8_t(*c)) * 16777619u;
     if (seen[h % 1024 / 8] & (1 << (h % 8))) return;  // ponytail: 1024-bit filter, a clash only hides a repeat
     seen[h % 1024 / 8] |= 1 << (h % 8);
     // Percent-encoded ASCII: the emulator's output reader can split a line inside a UTF-8 character and panic.
@@ -148,8 +155,9 @@ inline void reportChinese(const char* shown) {
         if (b >= 0x80 || b == '%' || b < 0x20) used += snprintf(line + used, sizeof(line) - used, "%%%02X", b); else line[used++] = char(b);
     }
     line[used] = 0;
-    printf("I18N_MISS %s\n", line);  // one call: frame rows print from the same task
+    printf("%s %s\n", tag, line);  // one call: frame rows print from the same task
 }
+inline void reportChinese(const char* shown) { if (uiLanguage == Language::English && shown && i18n::chinese(shown)) reportText("I18N_MISS", shown); }
 #else
 inline void reportChinese(const char*) {}
 #endif
@@ -160,9 +168,12 @@ inline const char* tr(const char* zh) {
     static char out[192];
     const char* whole = i18n::part(zh, out, sizeof(out));
     if (whole && !i18n::chinese(whole)) return whole;
-    // Still Chinese: its " · " parts (or the text without a leading ● ○) one by one.
+    // Still Chinese: its " · " parts (or the text without a leading ● ○) one by one. The original first: a format such
+    // as "%s预警" also matches across the separator ("温哥华 · 气象预警").
     char text[192]; snprintf(text, sizeof(text), "%s", whole ? whole : zh);
+    if (const char* split = i18n::parts(zh, out, sizeof(out)); split && !i18n::chinese(split)) return split;
     if (const char* split = i18n::parts(text, out, sizeof(out))) return split;
-    return whole ? whole : zh;
+    if (!whole) return zh;
+    snprintf(out, sizeof(out), "%s", text); return out;
 }
 }
