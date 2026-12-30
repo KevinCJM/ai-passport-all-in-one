@@ -203,17 +203,21 @@ class Services:
         private_write(DATA/'settings.json',json.dumps(self.settings,ensure_ascii=False,indent=2).encode())
 
     def guard_rssi(self):
-        """离座锁屏's reading: dBm of the Bluetooth link, None while down, 'usb' on the cable ('down' see Guard)."""
+        """离座锁屏's reading: dBm of the Bluetooth link, None while down, 'usb' on the cable, 'down' on Windows without a link."""
         if not getattr(self.sim,'physical_device',False):return None
         if getattr(self.sim,'transport',None)=='usb':return 'usb'
         rpc=self.sim.ble if hasattr(self.sim,'ble') else (lambda action: self.sim.radio.rpc(action))
-        # Windows cannot read a connected device's RSSI: while linked treat it as the cable (keep awake, lock on
-        # request), since no reading at all would look like leaving and lock the screen.
+        # The badge measures its own BLE link RSSI (/rssi), so Windows can use real distance too. Only when the
+        # badge has no /rssi (older firmware) fall back to the link state: linked = 'usb' (keep awake, lock on
+        # request), dropped = 'down' (neither hold awake nor lock).
+        try:
+            value=rpc('rssi').get('result',{}).get('rssi')
+            if value is not None and value!=0:return int(value)
+        except Exception:pass
         if sys.platform=='win32':
             try:return 'usb' if rpc('status').get('result',{}).get('connected') else 'down'
             except Exception:return 'down'
-        try:return rpc('rssi').get('result',{}).get('rssi')
-        except Exception:return None
+        return None
 
     def guard_loop(self,context):
         shown=None; sent=0

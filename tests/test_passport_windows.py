@@ -261,6 +261,32 @@ class WindowsPathTest(unittest.TestCase):
         self.assertEqual(held[:6], [True] * 3 + [False] * 3)
         services.guard.lock.assert_not_called()
 
+    def test_guard_over_bluetooth_prefers_badge_rssi_and_falls_back_to_link_state(self):
+        import passport_guard, passport_services
+        reading, connected, asked = [-58], [True], []
+        def rpc(action):
+            asked.append(action)
+            if action == 'rssi':
+                if reading[0] == 'error': raise ConnectionError('badge has no /rssi')
+                return {'result': {'rssi': reading[0]}}
+            return {'result': {'connected': connected[0]}}
+        services = passport_services.Services.__new__(passport_services.Services)
+        services.sim = SimpleNamespace(physical_device=True, transport='ble', radio=SimpleNamespace(rpc=rpc))
+        with patch.object(passport_services.sys, 'platform', 'win32'):
+            self.assertEqual(services.guard_rssi(), -58)
+            self.assertEqual(asked, ['rssi'])  # real dBm from the badge, no status fallback
+            guard = passport_guard.Guard(services.guard_rssi, {}, None, lock=Mock(), idle=lambda: 0,
+                                         awake=SimpleNamespace(hold=Mock()), locked=lambda: False)
+            self.assertEqual(guard.tick()['guard']['phase'], passport_guard.PRESENT)
+            guard.lock.assert_not_called()
+            reading[0] = None
+            self.assertEqual(services.guard_rssi(), 'usb')
+            connected[0] = False
+            self.assertEqual(services.guard_rssi(), 'down')
+            reading[0] = 'error'
+            self.assertEqual(services.guard_rssi(), 'down')
+            self.assertEqual(guard.tick()['guard']['phase'], passport_guard.WAITING)
+
     def pair(self, statuses):
         """pair_device against a badge that answers `statuses` in turn; returns the error text or None."""
         import tempfile
