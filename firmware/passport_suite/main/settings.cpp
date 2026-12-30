@@ -47,8 +47,8 @@ bool SettingsStore::save(const SystemSettings& settings) {
     ++writes;
     return true;
 }
-uint8_t SettingsStore::loadByte(const char* key) {
-    Handle handle; uint8_t value = 0;
+uint8_t SettingsStore::loadByte(const char* key, uint8_t fallback) {
+    Handle handle; uint8_t value = fallback;
     if (nvs_open("suite_system", NVS_READONLY, &handle.value) == ESP_OK) nvs_get_u8(handle.value, key, &value);
     return value;
 }

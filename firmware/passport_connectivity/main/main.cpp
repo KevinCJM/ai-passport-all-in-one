@@ -13,9 +13,9 @@
 #include "portal_protocol.hpp"
 #include "ble_companion.hpp"
 #include "ble_slides.hpp"
-#include "esp_app_desc.h"
 #include "esp_sleep.h"
 #endif
+#include "esp_app_desc.h"
 #include "live_services.hpp"
 #include "ble_dictation.hpp"
 #include "ppp_link.hpp"
@@ -993,8 +993,13 @@ extern "C" void app_main() {
     #else
     puts("SIM_BOOT_OK suite-connectivity C++ C3 8MB PSRAM=0 physical_device=0");
     #endif
-    ESP_ERROR_CHECK(nvs_flash_init()); SettingsStore store; bool created=false;
-    configASSERT(store.loadOrCreate(settings,created));
+    // Installing from the community keeps this region, so on a first install it may hold another app's data: start clean if
+    // it is not usable. Otherwise every boot would stop here, and installing again would not help.
+    SettingsStore store; bool created=false;
+    if(nvs_flash_init()!=ESP_OK||!store.loadOrCreate(settings,created)) {
+        ESP_ERROR_CHECK(nvs_flash_erase());ESP_ERROR_CHECK(nvs_flash_init());
+        configASSERT(store.loadOrCreate(settings,created));
+    }
     #ifndef PASSPORT_DEVICE
     wifiInit(); stationConnect(true);
     #endif

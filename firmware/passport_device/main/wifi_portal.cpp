@@ -489,6 +489,10 @@ esp_err_t WifiPortal::get(httpd_req_t* request){
     }
     char host[80]{};httpd_req_get_hdr_value_str(request,"Host",host,sizeof(host));
     if(strcmp(request->uri,"/")||(!board::authorized(request)&&strcmp(host,"192.168.8.1")&&strcmp(host,"192.168.8.1:80"))){httpd_resp_set_status(request,"303 See Other");httpd_resp_set_hdr(request,"Location","http://192.168.8.1/");return httpd_resp_sendstr(request,"Open AI Passport WiFi setup");}
-    httpd_resp_set_type(request,"text/html;charset=utf-8");return httpd_resp_send(request,portal::page,sizeof(portal::page)-1);
+    httpd_resp_set_type(request,"text/html;charset=utf-8");
+    if(uiLanguage!=Language::English)return httpd_resp_send(request,portal::page,sizeof(portal::page)-1);
+    // English from the first paint, not only once /wifi/status has answered.
+    if(httpd_resp_send_chunk(request,portal::page,sizeof(portal::page)-1)!=ESP_OK||httpd_resp_sendstr_chunk(request,"<script>setLanguage(true)</script>")!=ESP_OK)return ESP_FAIL;
+    return httpd_resp_send_chunk(request,nullptr,0);
 }
 }

@@ -130,7 +130,9 @@ void settingsTests(Runtime& runtime){
         runtime.key(Key::Back,0);CHECK(runtime.active()==App::Settings&&runtime.model.settingsPage==SettingsPage::List);
         runtime.key(Key::Back,0);CHECK(runtime.active()==App::Menu);runtime.key(Key::Back,0);CHECK(runtime.active()==App::Home);
     }
-#ifndef PASSPORT_SIM_ENGLISH  // the English simulator stays in English
+#ifdef PASSPORT_SIM_ENGLISH
+    CHECK(uiLanguage==Language::English);  // nothing saved yet: the overseas build's default
+#else  // the English simulator stays in English
     // 语言 / Language: second from the bottom; Up/Down pick, Confirm saves and the UI (and its key hints) follow at once.
     {CHECK(runtime.switchTo(App::Settings)==Result::Ok);auto& m=runtime.model;m.settingsPage=SettingsPage::List;m.settingsSelection=kSettingsRows-2;
     runtime.key(Key::Confirm,0);CHECK(m.settingsPage==SettingsPage::Language&&m.settingsValue==0);
@@ -317,7 +319,8 @@ void guardTests(Runtime& runtime){
     m.guardPhase=2;m.guardRssi=-58;m.guardLine=-66;m.guardBase=-58;uiRender(runtime);uiCapture("guard_present");
     m.guardPhase=3;m.guardRssi=-79;m.guardLeft=7;uiRender(runtime);uiCapture("guard_leaving");
     m.guardPhase=4;m.guardRssi=0;uiRender(runtime);uiCapture("guard_locked");
-    m.guardPhase=1;m.guardLine=0;m.guardBase=0;uiRender(runtime);uiCapture("guard_usb");
+    m.guardPhase=1;m.guardLine=0;m.guardBase=0;uiRender(runtime);uiCapture("guard_windows");  // Bluetooth, no signal reading
+    const bool ppp=m.pppConnected;m.pppConnected=true;uiRender(runtime);uiCapture("guard_usb");m.pppConnected=ppp;
     {nvs_handle_t h;CHECK(nvs_open("suite_system",NVS_READWRITE,&h)==ESP_OK);nvs_erase_key(h,"guard_v1");nvs_commit(h);nvs_close(h);}
     runtime.key(Key::Back,801);CHECK(runtime.active()==App::Menu);
     puts("CASE_PASS guard");

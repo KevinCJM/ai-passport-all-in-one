@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest import TestCase
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
-from passport_guard import Guard,PRESENT,LEAVING,LOCKED,USB,ABSOLUTE
+from passport_guard import Guard,PRESENT,LEAVING,LOCKED,USB,WAITING,ABSOLUTE
 
 
 class FakeAwake:
@@ -76,6 +76,11 @@ class GuardTests(TestCase):
         w.screen=True;w.run(1);self.assertFalse(w.awake.held[-1],'not over a locked screen');w.screen=False;w.run(1)
         w.guard.configure('lock:1011');self.assertEqual(len(w.locks),1);self.assertEqual(w.guard.phase,LOCKED)
         w.run(10);self.assertEqual(w.guard.phase,LOCKED);w.screen=False;w.run(1);self.assertEqual(w.guard.phase,USB)
+
+    def test_windows_link_down_neither_locks_nor_keeps_awake(self):
+        w=World();w.guard.configure('cfg:1011');w.signal='usb';w.run(5);self.assertTrue(w.awake.held[-1])
+        state=w.run(60,signal='down');self.assertEqual((state['guard']['phase'],w.locks,w.awake.held[-1],w.guard.linked),(WAITING,[],False,False))
+        state=w.run(1,signal='usb');self.assertEqual((state['guard']['phase'],w.awake.held[-1],w.guard.linked),(USB,True,True))
 
     def test_dry_run_records_instead_of_locking(self):
         w=World();w.settings['guard_dry_run']=True;w.guard.configure('lock:1101')

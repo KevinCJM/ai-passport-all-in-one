@@ -260,19 +260,30 @@ bool NativeServices::retryPause(unsigned attempt){
 bool NativeServices::fetch(const char* url,char* output,size_t capacity,Sink sink,void* context,const char* post,const char* userAgent,const char* const* headers){
     // On the home page main stops Bluetooth now (LiveServices::nativeOnline); give it a second to hand back the memory.
     if(current_.app==App::Home&&!online_.exchange(true))for(unsigned i=0;i<50&&!cancelled();++i)vTaskDelay(pdMS_TO_TICKS(20));
+    std::unique_ptr<char[]> secure;
     for(unsigned attempt=1;attempt<=networkAttempts&&!cancelled();++attempt){
-    struct Body{NativeServices* self;char* bytes;size_t used,capacity;bool invalid,done;Sink sink;void* context;} body{this,output,0,capacity,false,false,sink,context};
+    struct Body{NativeServices* self;char* bytes;size_t used,capacity;bool invalid,done,moved;Sink sink;void* context;} body{this,output,0,capacity,false,false,false,sink,context};
     if(output){output[0]=0;}
     if(sink){sink(context,nullptr,0);}
     esp_http_client_config_t config{};config.url=url;config.timeout_ms=12000;config.buffer_size=1024;config.buffer_size_tx=512;config.max_redirection_count=5;config.addr_type=HTTP_ADDR_TYPE_INET;config.crt_bundle_attach=esp_crt_bundle_attach;config.user_data=&body;config.user_agent=userAgent;
-    config.event_handler=[](esp_http_client_event_t* e)->esp_err_t{auto& b=*static_cast<Body*>(e->user_data);if(b.self->cancelled())return ESP_FAIL;if(e->event_id==HTTP_EVENT_ON_DATA&&e->data_len>0&&b.sink){if(esp_http_client_get_status_code(e->client)!=200)return ESP_OK;b.used+=e->data_len;if(!b.sink(b.context,static_cast<const char*>(e->data),e->data_len)){b.done=true;return ESP_FAIL;}return ESP_OK;}
-        if(e->event_id==HTTP_EVENT_ON_DATA&&e->data_len>0){if(b.used+e->data_len>=b.capacity){b.invalid=true;return ESP_FAIL;}memcpy(b.bytes+b.used,e->data,e->data_len);b.used+=e->data_len;b.bytes[b.used]=0;}return ESP_OK;};
+    config.event_handler=[](esp_http_client_event_t* e)->esp_err_t{auto& b=*static_cast<Body*>(e->user_data);if(b.self->cancelled())return ESP_FAIL;
+        const int status=esp_http_client_get_status_code(e->client);if(status/100==3)b.moved=true;
+        // Only a 200's body: a redirect's page would land in front of the reply it leads to.
+        if(e->event_id!=HTTP_EVENT_ON_DATA||e->data_len<=0||status!=200)return ESP_OK;
+        if(b.sink){b.used+=e->data_len;if(!b.sink(b.context,static_cast<const char*>(e->data),e->data_len)){b.done=true;return ESP_FAIL;}return ESP_OK;}
+        if(b.used+e->data_len>=b.capacity){b.invalid=true;return ESP_FAIL;}memcpy(b.bytes+b.used,e->data,e->data_len);b.used+=e->data_len;b.bytes[b.used]=0;return ESP_OK;};
     if(post)config.method=HTTP_METHOD_POST;
     auto client=esp_http_client_init(&config);if(!client){error_=ESP_ERR_NO_MEM;return false;}
     if(headers)for(unsigned i=0;headers[i]&&headers[i+1];i+=2)esp_http_client_set_header(client,headers[i],headers[i+1]);
     if(post){esp_http_client_set_header(client,"Content-Type","application/json");esp_http_client_set_post_field(client,post,strlen(post));}
     ++httpCount_;const auto result=esp_http_client_perform(client);const int code=esp_http_client_get_status_code(client);httpStatus_=code;error_=result;int tlsCode=0,tlsFlags=0;tlsResult_=esp_http_client_get_and_clear_last_tls_error(client,&tlsCode,&tlsFlags);tlsError_=tlsCode;tlsFlags_=tlsFlags;socketError_=esp_http_client_get_errno(client);esp_http_client_cleanup(client);
     if(!cancelled()&&(body.done||(!body.invalid&&result==ESP_OK&&code==200&&body.used>0)))return true;
+    // A service that gave up plain HTTP redirects it, to the same path or just to its home page, and ESP-IDF 6.1 follows
+    // one to https:// over the plain connection (400). Ask for the same address over HTTPS.
+    if(body.moved&&!strncmp(url,"http://",7)){
+        const size_t size=strlen(url)+2;secure.reset(new(std::nothrow)char[size]);if(!secure)return false;
+        snprintf(secure.get(),size,"https://%s",url+7);url=secure.get();attempt=0;continue;
+    }
     if(body.invalid||!retryNetwork(attempt,result,tlsResult_.load(),tlsFlags,socketError_.load(),code)||!retryPause(attempt))return false;
     ++httpRetries_;
     }
@@ -580,13 +591,14 @@ void NativeServices::news(){
     }
     news_=nullptr;newsCount_=0;
 }
-// open.er-api.com: free, no key, plain HTTP, daily rates for ~160 currencies against any base (about 3 KB).
+// open.er-api.com: free, no key, daily rates for ~160 currencies against any base (about 3 KB). HTTPS only: since
+// 2026-12 plain HTTP leads to the site's home page (226 KB).
 void NativeServices::rates(){
     publish(current_,"正在获取汇率","loading");
     if(!SettingsStore::loadRates(rateBoard_))rateBoard_={};
     std::unique_ptr<char[]> data(new(std::nothrow) char[6144]);
     if(!data){publish(current_,"内存不足","error");return;}
-    char url[64];snprintf(url,sizeof(url),"http://open.er-api.com/v6/latest/%s",rateBoard_.base);
+    char url[64];snprintf(url,sizeof(url),"https://open.er-api.com/v6/latest/%s",rateBoard_.base);
     if(!fetch(url,data.get(),6144)){publish(current_,"汇率获取失败","error");return;}
     Json json(cJSON_Parse(data.get()));data.reset();const auto* table=item(json.value,"rates");
     if(!cJSON_IsObject(table)){publish(current_,"汇率数据无效","error");return;}
@@ -646,6 +658,11 @@ void NativeServices::locate(){
     const char* name=str(json.value,"city");fitText(city,sizeof(city),name,strlen(name));simplifyText(city);
     const CityEntry* c=!strcmp(country,"HK")?cityNamed("香港","HK"):!strcmp(country,"MO")?cityNamed("澳门","MO"):cityNamed(city,country);
     if(c)copy(city,c->name);
+    else if(strcmp(country,"CN")&&uiLanguage==Language::English){
+        // Not in the catalog, so nothing translates its Chinese name: ask for the English one.
+        char named[256]{};
+        if(fetch("http://ip-api.com/json/?lang=en&fields=city",named,sizeof(named))){Json english(cJSON_Parse(named));const char* text=str(english.value,"city");if(*text)fitText(city,sizeof(city),text,strlen(text));}
+    }
     else if(!strcmp(country,"CN")){const size_t n=strlen(city);if(n>3&&!strcmp(city+n-3,"市"))city[n-3]=0;}
     const std::string region=!strcmp(country,"CN")?provinceName(str(json.value,"regionName")):
         (!strcmp(country,"HK")||!strcmp(country,"MO")||!strcmp(country,"TW"))?"":cityCountryName(country);
@@ -1090,7 +1107,7 @@ void NativeServices::translate(){
         if(!t.engine&&strlen(t.source)<=500&&!cancelled()){
             auto url=std::unique_ptr<char[]>(new(std::nothrow)char[1700]);
             if(url){
-                const int n=snprintf(url.get(),1700,"http://api.mymemory.translated.net/get?langpair=%s&q=",t.toEnglish?"zh-CN%7Cen":"en%7Czh-CN");
+                const int n=snprintf(url.get(),1700,"https://api.mymemory.translated.net/get?langpair=%s&q=",t.toEnglish?"zh-CN%7Cen":"en%7Czh-CN");
                 urlEncode(url.get()+n,1700-n,t.source);
                 if(fetch(url.get(),reply.get(),6144)){
                     Json json(cJSON_Parse(reply.get()));const char* text=str(item(json.value,"responseData"),"translatedText");

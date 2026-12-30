@@ -97,7 +97,8 @@ if sys.platform=='win32':  # the same six, from Win32
 
 
 class Guard:
-    """One step a second (tick). rssi() returns dBm, None when the Bluetooth link is down, or 'usb'."""
+    """One step a second (tick). rssi() returns dBm, None when the Bluetooth link is down, or 'usb'; on Windows, which
+    has no reading, 'usb' while linked and 'down' while not: nothing is then held awake or locked."""
     def __init__(self,rssi,settings,save,lock=lock_screen,wake=wake_display,nudge=nudge_mouse,idle=idle_seconds,
                  awake=None,now=time.monotonic,locked=screen_locked):
         self.rssi=rssi;self.settings=settings;self.save=save;self.lock=lock;self.wake=wake;self.nudge=nudge
@@ -105,6 +106,7 @@ class Guard:
         self.distance,self.delay,self.keep,self.wake_back=1,1,2,1
         self.samples=[];self.phase=WAITING;self.below_since=None;self.above_since=None;self.reading=None
         self.last_nudge=0;self.locks=0;self.events=[]
+        self.linked=False  # the last tick reached the badge, so it can be told the state
 
     @property
     def baseline(self):return self.settings.get('guard_baseline')
@@ -127,8 +129,8 @@ class Guard:
         self.locks+=1;self.phase=LOCKED;self.below_since=None;self.above_since=None;self.locked_at=self.now();self.woken=False
 
     def tick(self):
-        now=self.now();value=self.rssi()
-        if value=='usb':self.samples=[];self.reading=None
+        now=self.now();value=self.rssi();self.linked=value not in (None,'down')
+        if value in ('usb','down'):self.samples=[];self.reading=None
         else:
             if value is None:self.samples=[]
             else:self.samples=(self.samples+[value])[-5:]
@@ -147,7 +149,7 @@ class Guard:
             else:still=self.locked()
             if not still:self.phase=WAITING;self.above_since=None
         if self.phase==LOCKED:pass
-        elif value=='usb':self.below_since=None;self.phase=USB
+        elif value in ('usb','down'):self.below_since=None;self.phase=USB if value=='usb' else WAITING
         else:
             if self.reading is None or self.reading<line:
                 self.below_since=self.below_since or now

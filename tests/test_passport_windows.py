@@ -210,6 +210,23 @@ class WindowsPathTest(unittest.TestCase):
             self.assertEqual(passport_ai_sessions.AISessions.processes(None), [])
         run.assert_not_called()
 
+    def test_guard_over_bluetooth_tells_the_badge_and_lets_go_out_of_range(self):
+        import passport_guard, passport_services
+        linked, pushed, held = [True], [], []
+        services = passport_services.Services.__new__(passport_services.Services)
+        services.settings, services.details, services.guard_context = {}, {}, (41, 7)
+        services.stop = SimpleNamespace(wait=lambda seconds: len(held) >= 6)  # six rounds, without the seconds
+        services.push = lambda state, context: pushed.append(state['guard']['phase'])
+        radio = SimpleNamespace(rpc=lambda action: {'result': {'connected': linked[0]}})
+        services.sim = SimpleNamespace(physical_device=True, transport='ble', radio=radio, snapshot=lambda: {'app': 41, 'generation': 7})
+        def hold(wanted): held.append(wanted); linked[0] = len(held) < 3
+        services.guard = passport_guard.Guard(services.guard_rssi, services.settings, None, lock=Mock(), idle=lambda: 0,
+                                              awake=SimpleNamespace(hold=hold), locked=lambda: False)
+        with patch.object(passport_services.sys, 'platform', 'win32'): services.guard_loop((41, 7))
+        self.assertEqual(pushed, [passport_guard.USB])
+        self.assertEqual(held[:6], [True] * 3 + [False] * 3)
+        services.guard.lock.assert_not_called()
+
     def pair(self, statuses):
         """pair_device against a badge that answers `statuses` in turn; returns the error text or None."""
         import tempfile
@@ -241,6 +258,51 @@ class WindowsPathTest(unittest.TestCase):
     def test_pairing_busy_with_an_earlier_attempt_says_so(self):
         self.assertIn('上一次配对', self.pair([400, 403]))
         self.assertEqual(self.pair([403]), '配对已取消或过期')
+
+
+class DataFolderTest(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.temporary = tempfile.TemporaryDirectory(); self.folder = Path(self.temporary.name); self.addCleanup(self.temporary.cleanup)
+
+    def test_windows_folders_are_made_without_a_mode(self):
+        import passport_paths
+        with patch.object(passport_paths, 'WINDOWS', True), patch.object(Path, 'mkdir') as mkdir, patch.object(Path, 'chmod') as chmod:
+            passport_paths.private_folder(self.folder / 'new')
+        mkdir.assert_called_once_with(parents=True, exist_ok=True); chmod.assert_not_called()
+
+    @unittest.skipIf(sys.platform == 'win32', 'POSIX modes')
+    def test_other_systems_keep_the_folder_private(self):
+        import passport_paths
+        self.assertEqual(passport_paths.private_folder(self.folder / 'a/b').stat().st_mode & 0o777, 0o700)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows access lists')
+    def test_repair_puts_the_inherited_access_list_back(self):
+        import passport_paths
+        def access(path): return subprocess.run(['icacls', str(path)], capture_output=True, text=True, errors='replace').stdout
+        parent = self.folder / 'roaming'; parent.mkdir()  # stands in for AppData: the user's own entry is inherited
+        subprocess.run(['icacls', str(parent), '/grant', os.environ['USERNAME'] + ':(OI)(CI)F'], check=True, capture_output=True)
+        old = parent / 'AI Passport'; old.mkdir(mode=0o700); (old / '电子书').mkdir(); (old / '电子书/books.json').write_text('{}')
+        user = '\\' + os.environ['USERNAME'].lower() + ':'
+        for path in (old, old / '电子书', old / '电子书/books.json'): self.assertNotIn(user, access(path).lower(), path)
+        self.assertTrue(passport_paths.repair_access(old))
+        for path in (old, old / '电子书', old / '电子书/books.json'): self.assertIn(user, access(path).lower(), path)
+
+    def test_refused_file_says_what_to_do(self):
+        import passport_paths
+        error = PermissionError(13, 'Permission denied', 'C:/AI Passport/电子书/1.txt')
+        with patch.object(passport_paths, 'WINDOWS', True): text = passport_paths.access_help(error)
+        self.assertIn('电子书/1.txt', text); self.assertIn('以管理员身份运行', text)
+        self.assertIsNone(passport_paths.access_help(PermissionError('Mac keyboard event permission required')))
+        self.assertIsNone(passport_paths.access_help(FileNotFoundError(2, 'x', 'y')))
+
+    def test_an_unreadable_shelf_is_not_written_over(self):
+        from passport_books import Books
+        shelf = self.folder / 'books.json'; shelf.write_text('{"current":0,"books":{}}')
+        with patch.object(Path, 'read_text', side_effect=PermissionError(13, 'Permission denied', str(shelf))): books = Books(self.folder)
+        with self.assertRaises(PermissionError): books.add('a.txt', '正文'.encode())
+        self.assertEqual([p.name for p in self.folder.iterdir()], ['books.json'])
+        self.assertEqual(len(Books(self.folder).add('a.txt', '正文'.encode())['books']), 1)
 
 
 if __name__ == '__main__':

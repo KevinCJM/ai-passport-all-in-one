@@ -76,10 +76,12 @@ def parts(body):
 
 class Books:
     def __init__(self, folder):
-        self.folder = Path(folder); self.lock = threading.Lock(); self.cache = {}; self.last = float('-inf'); self.badge = {}
+        self.folder = Path(folder); self.lock = threading.Lock(); self.cache = {}; self.last = float('-inf'); self.badge = {}; self.unread = None
         self.stats = {'chunks': 0, 'error': ''}
         try: self.index = json.loads((self.folder / 'books.json').read_text(encoding='utf-8'))
-        except (OSError, ValueError): self.index = {'current': 0, 'books': {}}
+        except (OSError, ValueError) as error:
+            self.index = {'current': 0, 'books': {}}
+            if isinstance(error, PermissionError): self.unread = error  # there is a shelf: add() must not write over it
         # Entries from before the badge laid pages out itself (no byte size) are left out.
         self.index['books'] = {k: v for k, v in self.index['books'].items() if 'size' in v}
         if str(self.index['current']) not in self.index['books']: self.index['current'] = 0
@@ -91,6 +93,7 @@ class Books:
 
     def add(self, name, raw):
         """Saves an uploaded txt (any of the usual encodings), tidied, as UTF-8 and makes it the book on the badge."""
+        if self.unread: raise self.unread
         text = tidy(decode(raw)); title = re.sub(r'\.txt$', '', Path(name).name, flags=re.I)[:24] or '未命名'
         if not text: raise ValueError('文件是空的')
         identity = zlib.crc32(text.encode()) or 1

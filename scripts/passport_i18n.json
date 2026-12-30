@@ -361,6 +361,8 @@
 "没找到这台胸牌，请检查 USB 线": "Badge not found, check the USB cable",
 "没有找到相关节目，换个关键词试试": "No shows found, try other words",
 "没有找到，换个关键词试试": "Nothing found, try other words",
+"没有权限读写 {}。请检查这个文件的权限": "No permission to read or write {}. Check this file's permissions",
+"没有权限读写 {}。请退出助手，右键助手选「以管理员身份运行」一次，再退出并正常打开": "No permission to read or write {}. Quit the assistant, right-click it and choose \"Run as administrator\" once, then quit and open it normally",
 "没有自动弹出此页时，请在手机浏览器打开": "If this page didn't open by itself, open",
 "河北": "Hebei",
 "河南": "Henan",

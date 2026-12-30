@@ -5,7 +5,6 @@
 #include "identity.hpp"
 #include "dsps_fft2r.h"
 #include "esp_heap_caps.h"
-#include "esp_partition.h"
 #include "esp_wn_iface.h"
 #include "esp_wn_models.h"
 #include "model_path.h"
@@ -379,10 +378,11 @@ void morseRun(void*) {
 }
 
 // ---- 语音唤醒 ----
-// ESP-SR WakeNet9s "你好小智". Its weights stay in flash: srmodels.bin is written to the free region after the identity
-// card (flash_passport_device.py) and registered here as the partition "model" esp_srmodel_init() looks for, so the
-// shipped partition table stays as it is. Its working memory exists only while this task runs.
-constexpr uint32_t kModelAt = 0x670000, kModelBytes = 0x40000;
+// ESP-SR WakeNet9s "你好小智". Its weights are part of the app (srmodels.bin, packed by CMakeLists.txt) and read from flash
+// in place. Before 0.5.54 they lay after the settings, so the community's single image had to overwrite the settings too.
+// Aligned as the mapped partition was. Its working memory exists only while this task runs.
+asm(".pushsection .rodata.srmodels,\"a\"\n.balign 32\nwakeModelData:\n.incbin \"srmodels.bin\"\n.popsection");
+extern const uint8_t wakeModelData[] asm("wakeModelData");
 std::atomic<bool> wakeStop{}, wakeRunning{}, wakeHeard{};
 std::atomic<unsigned> wakeState{}, wakeError{}, wakeHeap{}, wakeLargest{}, wakeChunk{}, wakeFrames{}, wakeDetects{}, wakeUs{}, wakeStack{}, wakeAfterHeap{}, wakeAfterLargest{}, wakeSeen{}, wakeFloor{};
 // The model costs about 15 ms of CPU per 32 ms of sound, half the C3, so it only hears what follows a sound: each frame
@@ -391,19 +391,11 @@ std::atomic<unsigned> wakeState{}, wakeError{}, wakeHeap{}, wakeLargest{}, wakeC
 // Tune with kWakeRatio/kWakeMargin (mean absolute sample over the floor) if quiet calls go unheard.
 constexpr unsigned kWakeDelay = 5, kWakeHold = 16, kWakeRatio = 2, kWakeMargin = 30;
 srmodel_list_t* wakeModels() {
-    static srmodel_list_t* models = [] () -> srmodel_list_t* {
-        const esp_partition_t* part = nullptr;
-        if (esp_partition_register_external(nullptr, kModelAt, kModelBytes, "model", ESP_PARTITION_TYPE_DATA,
-                                            ESP_PARTITION_SUBTYPE_DATA_SPIFFS, &part) != ESP_OK) return nullptr;
-        // srmodel_load() trusts what it reads: check the packed header (one model, ours) before handing it over.
-        char head[36]{}; static constexpr char expected[36] = "\x01\0\0\0wn9s_nihaoxiaozhi";
-        if (esp_partition_read(part, 0, head, sizeof(head)) != ESP_OK || memcmp(head, expected, sizeof(head))) return nullptr;
-        return esp_srmodel_init("model");
-    }();
+    static srmodel_list_t* models = srmodel_load(wakeModelData);
     return models;
 }
 void wakeRun(void*) {
-    // 1 = model missing from flash, 2 = out of memory, 3 = microphone failed.
+    // 1 = model missing from the app, 2 = out of memory, 3 = microphone failed.
     auto* models = wakeModels(); char* name = models ? esp_srmodel_filter(models, ESP_WN_PREFIX, "nihaoxiaozhi") : nullptr;
     auto* wn = name ? reinterpret_cast<const esp_wn_iface_t*>(esp_wn_handle_from_name(name)) : nullptr;
     model_iface_data_t* data = wn ? wn->create(name, DET_MODE_90) : nullptr;

@@ -81,7 +81,7 @@ Windows 上用 `Get-StartApps` 列出开始菜单里的程序，桌面程序和�
 
 - **单实例**：用 `msvcrt.locking` 锁住 `assistant.lock`。
 - **开机启动**：写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `AI Passport Assistant` 值，内容是 `"<exe>" --background`，不需要管理员权限。
-- **数据目录**：`%APPDATA%\AI Passport`。
+- **数据目录**：`%APPDATA%\AI Passport`。文件夹用默认权限创建（`passport_paths.private_folder`），不能用 `0o700`：Python 3.12.4 起会把它变成不含当前用户的访问列表，以管理员身份运行过一次后，平时就打不开。0.1.30 及更早版本建的文件夹，启动时用 `icacls /reset` 修复。
 - **编码**：Windows 默认编码是 GBK，所以打包时开启 Python 的 UTF-8 模式（`X utf8_mode=1`），源码运行时设 `PYTHONUTF8=1`，读写文件都按 UTF-8。
 - **Codex**：`codex` 在 PATH 上（npm 安装的 `codex.cmd`）就能用。
 - **Claude 额度**：读 `~/.claude/.credentials.json`。
@@ -110,7 +110,7 @@ Windows 上用 `Get-StartApps` 列出开始菜单里的程序，桌面程序和�
 
 ## 6. 已知限制
 
-- Windows 上没有按信号距离锁屏（读不到 RSSI）。
+- Windows 上没有按信号距离锁屏（读不到 RSSI）。蓝牙连着时按「插着 USB」处理；蓝牙断开时停止防锁屏，锁不锁由 Windows 自己的设置决定。
 - 胸牌上的少量文字仍写作「Mac」（例如「Mac 正在打开…」），要改固件，这次不做；助手回给胸牌的结果会写「电脑」。
 - 管理员权限窗口收不到粘贴（UIPI），这是 Windows 的限制。
 - 未做代码签名，首次运行时 SmartScreen 会提示「未知发布者」。

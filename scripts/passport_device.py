@@ -4,7 +4,7 @@ import asyncio,collections,http.client,json,pathlib,queue,signal,struct,subproce
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from passport_services import Services
 from passport_device_cloud import DeviceXiaoZhi
-from passport_paths import config_file, user_data, PACKAGED
+from passport_paths import access_help, config_file, user_data, PACKAGED
 from passport_identity import paired_port
 from passport_computer_link import ble_request,start_gateway,UsbReports,RPC_SERVICE,RPC_READ,LinkBusy
 ROOT=pathlib.Path(__file__).resolve().parents[1]
@@ -320,7 +320,7 @@ class Device:
     books=self.services.books
     if books.due(self.state):
      try:books.sync(self.request);books.stats['error']=''
-     except Exception as error:books.stats['error']=type(error).__name__
+     except Exception as error:books.stats['error']=access_help(error) or type(error).__name__
     event=self.request('/events')
     if event:self.submit_event(event)
    except Exception as error:
@@ -562,7 +562,7 @@ class Handler(BaseHTTPRequestHandler):
    if self.path=='/api/countdowns':return self.send(200,DEVICE.request('/content/countdowns'))
    if self.path=='/api/qr-codes':return self.send(200,{'codes':[DEVICE.request('/content/qr?index=%d'%i) for i in range(4)]})
    return self.send(404,{'error':'not found'})
-  except Exception as error:return self.send(500,{'error':str(error) if self.path.startswith('/api/menu') else type(error).__name__})
+  except Exception as error:return self.send(500,{'error':access_help(error) or (str(error) if self.path.startswith('/api/menu') else type(error).__name__)})
  def do_POST(self):
   try:
    if self.headers.get('Host')!='127.0.0.1:%d'%UI_PORT:return self.send(403,{'error':'host'})
@@ -599,7 +599,7 @@ class Handler(BaseHTTPRequestHandler):
    else:return self.send(404,{'error':'not found'})
    return self.send(200,result)
   except ValueError as error:return self.send(400 if self.path=='/api/assistant' else 500,{'error':str(error) if self.path in ('/api/menu','/api/assistant') else 'ValueError'})
-  except Exception as error:return self.send(500,{'error':str(error) if self.path=='/api/menu' else type(error).__name__})
+  except Exception as error:return self.send(500,{'error':access_help(error) or (str(error) if self.path=='/api/menu' else type(error).__name__)})
 if __name__=='__main__':
  DEVICE=Device();SERVER=ThreadingHTTPServer(('127.0.0.1',UI_PORT),Handler)
  print('PHYSICAL_PASSPORT_READY http://127.0.0.1:%d'%UI_PORT,flush=True)

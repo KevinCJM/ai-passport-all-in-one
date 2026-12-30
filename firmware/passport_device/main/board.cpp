@@ -62,7 +62,10 @@ portMUX_TYPE pairMux=portMUX_INITIALIZER_UNLOCKED;
 struct Event {
     unsigned request, app, generation;
     char operation[48];  // "open:" and a program's name for 打开 Mac 程序
+    uint32_t at;  // seconds since start
 };
+// The page gives up after 20 s; what it asked must not then happen once the computer is back (立即锁屏, open a program).
+constexpr uint32_t kEventLife=20;
 QueueHandle_t eventsQueue;
 i2s_chan_handle_t tx, rx;
 const audio_codec_data_if_t *dataIf;
@@ -463,7 +466,7 @@ esp_err_t pair(httpd_req_t* request){
     httpd_resp_set_type(request,"application/json");httpd_resp_set_hdr(request,"Cache-Control","no-store");return httpd_resp_sendstr(request,output);
 }
 void event(const char *operation, unsigned request, unsigned app, unsigned generation) {
-    Event e{request, app, generation, {}};
+    Event e{request, app, generation, {}, static_cast<uint32_t>(esp_timer_get_time()/1000000)};
     snprintf(e.operation, sizeof(e.operation), "%s", operation);
     if (xQueueSend(eventsQueue, &e, 0) != pdTRUE) {
         Event old;
@@ -480,7 +483,7 @@ esp_err_t events(httpd_req_t *request) {
     return httpd_resp_sendstr(request, output);
 }
 void nextEvent(char* output,size_t size){
-    Event event{};if(xQueueReceive(eventsQueue,&event,0)!=pdTRUE){snprintf(output,size,"{}");return;}
+    Event event{};do{if(xQueueReceive(eventsQueue,&event,0)!=pdTRUE){snprintf(output,size,"{}");return;}}while(esp_timer_get_time()/1000000-event.at>kEventLife);
     snprintf(output, size,
              "{\"request\":%u,\"app\":%u,\"generation\":%u,\"operation\":\"%s\"}", event.request,
              event.app, event.generation, event.operation);

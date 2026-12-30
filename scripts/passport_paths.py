@@ -2,12 +2,43 @@
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 
 PACKAGED = bool(getattr(sys, 'frozen', False))
 WINDOWS = sys.platform == 'win32'
 ROOT = Path(__file__).resolve().parents[1]
 RESOURCES = Path(getattr(sys, '_MEIPASS', ROOT))
+
+
+def private_folder(path):
+    """Creates a folder for this user only. Windows: with the default mode, inheriting AppData's access list (this user,
+    SYSTEM, administrators); Python turns 0o700 there into a list without the user, so what the assistant once made
+    while run as administrator was closed to its normal runs."""
+    if WINDOWS:
+        path.mkdir(parents=True, exist_ok=True)
+    else:
+        path.mkdir(parents=True, exist_ok=True, mode=0o700)
+        path.chmod(0o700)
+    return path
+
+
+def repair_access(path):
+    """Windows: puts the inherited access list back on a data folder 0.1.30 or older made (see private_folder). What
+    belongs to the administrators only changes when the assistant is run as administrator; the rest is left as it is."""
+    icacls = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32/icacls.exe'
+    try:
+        return subprocess.run([str(icacls), str(path), '/reset', '/T', '/C', '/Q'], capture_output=True, timeout=60).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def access_help(error):
+    """What to tell the user when a file or folder of the assistant's refuses access; None for any other error."""
+    if not isinstance(error, PermissionError) or not error.filename:
+        return None
+    return '没有权限读写 %s。%s' % (error.filename, '请退出助手，右键助手选「以管理员身份运行」一次，再退出并正常打开'
+                              if WINDOWS else '请检查这个文件的权限')
 
 
 def user_data():
@@ -17,9 +48,7 @@ def user_data():
         path = Path(os.environ.get('APPDATA') or Path.home()) / 'AI Passport'
     else:
         path = Path.home() / 'Library/Application Support/AI Passport'
-    path.mkdir(parents=True, exist_ok=True, mode=0o700)
-    path.chmod(0o700)
-    return path
+    return private_folder(path)
 
 
 def config_file():

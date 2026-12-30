@@ -504,11 +504,14 @@ class Services:
         private_write(DATA/'settings.json',json.dumps(self.settings,ensure_ascii=False).encode())
 
     def guard_rssi(self):
-        """离座锁屏's reading: dBm of the Bluetooth link, None while it is down, 'usb' on the cable."""
+        """离座锁屏's reading: dBm of the Bluetooth link, None while it is down, 'usb' on the cable ('down' see Guard)."""
         if not getattr(self.sim,'physical_device',False):return None
-        # Windows cannot read a connected device's signal: treat it as the cable (keep awake, lock on request), since
-        # no reading at all would look like leaving and lock the screen.
-        if self.sim.transport=='usb' or sys.platform=='win32':return 'usb'
+        if self.sim.transport=='usb':return 'usb'
+        # Windows cannot read a connected device's signal: while linked treat it as the cable (keep awake, lock on
+        # request), since no reading at all would look like leaving and lock the screen.
+        if sys.platform=='win32':
+            try:return 'usb' if self.sim.radio.rpc('status')['result']['connected'] else 'down'
+            except Exception:return 'down'
         try:return self.sim.radio.rpc('rssi')['result'].get('rssi')
         except Exception:return None
 
@@ -524,8 +527,7 @@ class Services:
                 self.details['guard']=dict(g,events=self.guard.events[-6:])
                 key=(g['phase'],g['left'],g['rssi']//3,g['line'],g['base'])
                 if key!=shown or time.monotonic()-sent>5:
-                    linked=self.sim.transport=='usb' or g['rssi']!=0
-                    if linked:self.push(state,context);shown=key;sent=time.monotonic()
+                    if self.guard.linked:self.push(state,context);shown=key;sent=time.monotonic()
         finally:
             if self.guard_context==context:self.guard_context=None
             self.guard.stop()

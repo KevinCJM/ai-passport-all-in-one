@@ -585,7 +585,8 @@
       ],
       "pitfall_ids": [
         "P06",
-        "P11"
+        "P11",
+        "P12"
       ],
       "minimum_regression": [
         "python3 tests/test_passport_bluetooth_dictation.py -v",

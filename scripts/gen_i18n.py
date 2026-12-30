@@ -88,7 +88,9 @@ window.PassportI18n={tx,get english(){return english},start(on){if(english||!on)
 
 
 def main():
-    table = json.loads(EN.read_text(encoding='utf-8'))
+    # The overseas cities and countries by the first English name in the city data, unless en.json has its own.
+    places = {p['name']: p['aliases'][0] for c in json.loads((REPO / 'data/international-cities.json').read_text(encoding='utf-8'))['countries'] for p in (c, *c['cities'])}
+    table = {**places, **json.loads(EN.read_text(encoding='utf-8'))}
     problems = check(table)
     for p in problems: print(p, file=sys.stderr)
     if problems: sys.exit(1)

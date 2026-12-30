@@ -39,10 +39,10 @@ if "$FONT_PYTHON" -c "import PIL" 2>/dev/null; then "$FONT_PYTHON" "$ROOT/script
 # SIM_ENGLISH=1: the simulator in English, built apart in build-en (scripts/test_passport_menu_sim.py --english).
 BUILD_DIR=build;BUILD_ARGS=()
 if [[ "${SIM_ENGLISH:-}" == 1 ]]; then BUILD_DIR=build-en;BUILD_ARGS=(-B build-en -DPASSPORT_SIM_ENGLISH=1); fi
+# DEFAULT_ENGLISH=1 ... device: the overseas firmware, English by default, also apart in build-en.
+if [[ "${DEFAULT_ENGLISH:-}" == 1 && "${1:-}" == device ]]; then BUILD_DIR=build-en;BUILD_ARGS=(-B build-en -DPASSPORT_DEFAULT_ENGLISH=1); fi
 python "$IDF_PATH/tools/idf.py" ${BUILD_ARGS[@]+"${BUILD_ARGS[@]}"} -DIDF_TARGET=esp32c3 build
 python "$IDF_PATH/tools/idf.py" ${BUILD_ARGS[@]+"${BUILD_ARGS[@]}"} merge-bin -o merged_flash.bin
-# 语音唤醒's model, written by flash_passport_device.py to the free flash after the identity card.
-if [[ -d components/espressif__esp-sr ]]; then python -I components/espressif__esp-sr/model/pack_model.py -m components/espressif__esp-sr/model/wakenet_model -o "$PWD/build/srmodels.bin" >/dev/null; fi
 BUILD_DIR="$BUILD_DIR" python - <<'PY'
 import json, os
 from pathlib import Path
@@ -53,5 +53,8 @@ assert c['ESP_WIFI_ENABLED']
 assert not c.get('COMPILER_CXX_EXCEPTIONS') and not c.get('COMPILER_CXX_RTTI')
 name = json.loads(Path(os.environ['BUILD_DIR'],'project_description.json').read_text())['project_name']
 assert Path(os.environ['BUILD_DIR'], name + '.bin').stat().st_size <= (0x400000 if name=='passport_device' else 0x340000)
+# merged_flash.bin is the community's image, written from 0 over whatever is there: it must end before cardid, 电子书's
+# window and the settings (partitions.csv), so that 安装 there updates a badge without clearing it.
+if name=='passport_device': assert Path(os.environ['BUILD_DIR'],'merged_flash.bin').stat().st_size <= 0x410000
 print('SUITE_BUILD_OK C++ C3 8MB PSRAM=0 physical_build='+str(name=='passport_device'))
 PY

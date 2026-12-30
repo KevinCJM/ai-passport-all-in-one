@@ -224,8 +224,71 @@ std::atomic<size_t> poolBytes{uiPoolCapacity(App::Home)};
 UiPoolBuffer uiPool;
 #endif
 App guiApp{App::Home};bool resourcesReady=true;
+// The short English a narrow spot needs (en.json "预报·小雨", as the menu's "菜单·"), or the text itself.
+const char* brief(const char* group,const char* zh){
+    if(uiLanguage!=Language::English)return zh;
+    char key[64];snprintf(key,sizeof(key),"%s·%s",group,zh);const char* s=i18n::exact(key);return s?s:zh;
+}
 // Fixed text shows in the language picked (i18n.hpp); text built with snprintf translates its format first.
-void setLabel(lv_obj_t* obj,const char* value){value=tr(value);reportChinese(value);if(obj&&strcmp(lv_label_get_text(obj),value))lv_label_set_text(obj,value);}
+// s for the smaller Latin font, which has "•" but not "·" or "…"; nullptr when it holds other glyphs. On the
+// caller's stack: the chat page has no heap to spare for another static buffer.
+using LatinText=char[192];
+const char* latinText(const char* s,LatinText& out){
+    size_t n=0;
+    for(;*s;++s){
+        if(n+4>sizeof(out)||*s=='\n')return nullptr;
+        if(static_cast<unsigned char>(*s)<0x80)out[n++]=*s;
+        else if(!strncmp(s,"·",2)){memcpy(out+n,"•",3);n+=3;++s;}
+        else if(!strncmp(s,"…",3)){memcpy(out+n,"...",3);n+=3;s+=2;}
+        else if(!strncmp(s,"°",2)){memcpy(out+n,s,2);n+=2;++s;}
+        else return nullptr;
+    }
+    out[n]=0;return out;
+}
+int lineWidth(const char* s,const lv_font_t* font){lv_text_attributes_t plain{};plain.text_flags=LV_TEXT_FLAG_NONE;return lv_text_get_width(s,strlen(s),font,&plain);}
+// English that does not fit its one-line label takes that font, as in Painter::text (USER_1: changed here). Returns the text to show.
+const char* fitLabel(lv_obj_t* obj,const char* text,LatinText& out){
+    const bool small=lv_obj_has_flag(obj,LV_OBJ_FLAG_USER_1);
+    if(!small&&(uiLanguage!=Language::English||lv_label_get_long_mode(obj)!=LV_LABEL_LONG_DOT||lv_obj_get_style_text_font(obj,LV_PART_MAIN)!=LV_FONT_DEFAULT))return text;
+    const int height=lv_obj_get_style_height(obj,LV_PART_MAIN);
+    const bool wide=uiLanguage==Language::English&&(height==LV_SIZE_CONTENT||height<lv_font_get_line_height(LV_FONT_DEFAULT)*2)&&lineWidth(text,LV_FONT_DEFAULT)>lv_obj_get_style_width(obj,LV_PART_MAIN);
+    const char* latin=wide?latinText(text,out):nullptr;
+    if((latin!=nullptr)!=small){
+        if(latin)lv_obj_add_flag(obj,LV_OBJ_FLAG_USER_1);else lv_obj_remove_flag(obj,LV_OBJ_FLAG_USER_1);
+        lv_obj_set_style_text_font(obj,latin?&lv_font_montserrat_14:LV_FONT_DEFAULT,0);
+    }
+    return latin?latin:text;
+}
+void setLabel(lv_obj_t* obj,const char* value){value=tr(value);reportChinese(value);if(!obj)return;LatinText small;value=fitLabel(obj,value,small);if(strcmp(lv_label_get_text(obj),value))lv_label_set_text(obj,value);}
+#ifdef PASSPORT_SIM_ENGLISH
+// What a captured frame shows, to find English cut off or drawn over other text (reportText).
+struct ShownText{lv_area_t area;char text[40];};
+constexpr unsigned kShown=48;ShownText* shownTexts;unsigned shownCount;const char* shownFrame="";
+void shownReport(const char* tag,const char* text){char line[160];snprintf(line,sizeof(line),"%s | %s",shownFrame,text);reportText(tag,line);}
+void shownAdd(int x1,int y1,int x2,int y2,const char* text){
+    if(!shownTexts||!*text||shownCount==kShown)return;
+    for(unsigned i=0;i<shownCount;++i){
+        const auto& a=shownTexts[i].area;if(a.x1==x1&&a.y1==y1&&a.x2==x2)return;  // drawn again for the next strip
+        if(std::min<int>(a.x2,x2)-std::max<int>(a.x1,x1)>2&&std::min<int>(a.y2,y2)-std::max<int>(a.y1,y1)>6){char both[100];snprintf(both,sizeof(both),"%s <> %s",shownTexts[i].text,text);shownReport("UI_OVERLAP",both);}
+    }
+    auto& s=shownTexts[shownCount++];s.area={x1,y1,x2,y2};snprintf(s.text,sizeof(s.text),"%s",text);
+}
+int shownLeft(int x1,int x2,int width,lv_text_align_t align){return align==LV_TEXT_ALIGN_RIGHT?x2-width:align==LV_TEXT_ALIGN_CENTER?(x1+x2-width)/2:x1;}
+void shownWalk(lv_obj_t* obj){
+    if(lv_obj_has_flag(obj,LV_OBJ_FLAG_HIDDEN))return;
+    if(lv_obj_check_type(obj,&lv_label_class)){
+        const char* text=lv_label_get_text(obj);const auto* font=lv_obj_get_style_text_font(obj,LV_PART_MAIN);const auto mode=lv_label_get_long_mode(obj);
+        lv_area_t a;lv_obj_get_coords(obj,&a);lv_point_t size{};
+        lv_text_get_size(&size,text,font,lv_obj_get_style_text_letter_space(obj,LV_PART_MAIN),lv_obj_get_style_text_line_space(obj,LV_PART_MAIN),mode==LV_LABEL_LONG_CLIP||mode==LV_LABEL_LONG_SCROLL?LV_COORD_MAX:lv_area_get_width(&a),LV_TEXT_FLAG_NONE);
+        lv_area_t in=a,parent;for(auto* up=lv_obj_get_parent(obj);up;up=lv_obj_get_parent(up)){lv_obj_get_coords(up,&parent);in.x1=std::max(in.x1,parent.x1);in.x2=std::min(in.x2,parent.x2);in.y1=std::max(in.y1,parent.y1);in.y2=std::min(in.y2,parent.y2);}
+        const bool wraps=mode==LV_LABEL_LONG_DOT&&lv_obj_get_style_height(obj,LV_PART_MAIN)==LV_SIZE_CONTENT&&size.y>=2*lv_font_get_line_height(font);  // a one-line label grown to two
+        if(mode!=LV_LABEL_LONG_SCROLL&&*text&&(wraps||strstr(text,"...")||size.x>lv_area_get_width(&a)+1||a.y1+size.y>in.y2+4))shownReport("UI_CUT",text);
+        const int left=shownLeft(a.x1,a.x2,size.x,lv_obj_calculate_style_text_align(obj,LV_PART_MAIN,text));
+        shownAdd(std::max<int>(left,in.x1),a.y1,std::min<int>(left+size.x,in.x2),std::min<int>(a.y1+size.y,in.y2),text);
+    }
+    for(uint32_t i=0;i<lv_obj_get_child_count(obj);++i)shownWalk(lv_obj_get_child(obj,i));
+}
+#endif
 void trackUiMemory(){lv_mem_monitor_t m{};lv_mem_monitor(&m);uiFree=m.free_size;uiPeak=std::max(uiPeak.load(),static_cast<unsigned>(m.max_used));}
 lv_obj_t *heading, *footer, *notice, *value, *sleepOverlay;
 lv_obj_t *chatRoot,*chatLabels[6];
@@ -353,14 +416,16 @@ void renderPomodoro(const Model& model) {
     char text[64];const bool hours=model.focusRemaining>=6000;const auto unit=hours?60ULL:1ULL;
     snprintf(text,sizeof(text),"%02llu:%02llu",model.focusRemaining/(unit*60),(model.focusRemaining/unit)%60);setLabel(pomoTime,text);
     setTextColor(pomoTime,lv_color_hex(paused?kMuted:kText),0);
-    snprintf(text,sizeof(text),"%s · %llu 分钟%s",names[model.focusPhase],model.focusDuration/60,hours?" · 时:分":"");setLabel(pomoPhase,text);
+    snprintf(text,sizeof(text),"%s · %llu 分钟%s",names[model.focusPhase],model.focusDuration/60,hours?" · 时:分":"");
+    if(uiLanguage==Language::English)snprintf(text,sizeof(text),"%llu min%s",model.focusDuration/60,hours?" · h:m":"");  // the ring is narrow, and the tabs name the phase
+    setLabel(pomoPhase,text);
     setLabel(pomoState,model.focusFinished?"● 本轮完成":model.focusRunning?(model.focusPhase?"● 休息中":"● 专注中"):paused?"● 已暂停":"● 准备开始");
     setTextColor(pomoState,lv_color_hex(model.focusRunning||model.focusFinished?accent:kMuted),0);
     // Dots fill towards the long break after every fourth focus round.
     unsigned dots=model.focusRounds%4;if(!dots&&model.focusRounds&&(model.focusPhase==2||(model.focusFinished&&model.focusPhase==0)))dots=4;
     for(unsigned i=0;i<4;++i)setBgColor(pomoDots[i],lv_color_hex(i<dots?colors[0]:kBorder),0);
     snprintf(text,sizeof(text),"完成 %lu 轮",static_cast<unsigned long>(model.focusRounds));setLabel(pomoRounds,text);
-    const char* action=model.focusRunning?"暂停":paused?"继续":model.focusFinished?(model.focusPhase?"开始专注":model.focusRounds%4==0?"开始长休":"开始短休"):model.focusPhase?"开始休息":"开始专注";
+    const char* action=tr(model.focusRunning?"暂停":paused?"继续":model.focusFinished?(model.focusPhase?"开始专注":model.focusRounds%4==0?"开始长休":"开始短休"):model.focusPhase?"开始休息":"开始专注");
     setBgColor(pomoAction,lv_color_hex(accent),0);setLabel(pomoActionIcon,model.focusRunning?LV_SYMBOL_PAUSE:LV_SYMBOL_PLAY);
     if(strcmp(lv_label_get_text(pomoActionText),action)){
         // Icon and text centred together in the button.
@@ -553,7 +618,7 @@ void renderMedia(const Model& model){
 // 播客: the program list (five rows in view), and once one is opened the player with the episode's progress.
 void initPodcast(lv_obj_t* screen){
     podRoot=lv_obj_create(screen);box(podRoot,0,35,240,257,kBg);
-    auto* chip=lv_obj_create(podRoot);box(chip,8,4,70,24,kAccent,12);auto* chipText=label(chip,0,2,70,LV_FONT_DEFAULT,kBg);setTextAlign(chipText,LV_TEXT_ALIGN_CENTER,0);setLabel(chipText,"播客");
+    auto* chip=lv_obj_create(podRoot);box(chip,8,4,70,24,kAccent,12);auto* chipText=label(chip,0,2,70,LV_FONT_DEFAULT,kBg);setTextAlign(chipText,LV_TEXT_ALIGN_CENTER,0);setLabel(chipText,brief("标题","播客"));
     podPosition=label(podRoot,120,8,112,&lv_font_montserrat_14,kMuted);setTextAlign(podPosition,LV_TEXT_ALIGN_RIGHT,0);
     podSleep=label(podRoot,86,6,90,LV_FONT_DEFAULT,kAccent);
     podList=lv_obj_create(podRoot);box(podList,0,34,240,220,kBg);
@@ -847,8 +912,8 @@ void drawCalendar(lv_event_t* e){
         lv_area_t bottom=cell;bottom.y1+=h>=40?19:16;
         // A 34 px cell holds two characters: 劳动节 shows as 劳动.
         char shortName[7];snprintf(shortName,sizeof(shortName),"%s",below);
-        text.font=LV_FONT_DEFAULT;text.color=lv_color_hex(today?kBg:off==2?kWarn:name?0xffc861:lunar.day==1?kAccent:kMuted);text.text=shortName;  // lunar days and holidays, two characters a cell: kept Chinese
-        lv_draw_label(layer,&text,&bottom);
+        text.font=LV_FONT_DEFAULT;text.color=lv_color_hex(today?kBg:off==2?kWarn:name?0xffc861:lunar.day==1?kAccent:kMuted);text.text=shortName;
+        if(uiLanguage==Language::Chinese)lv_draw_label(layer,&text,&bottom);  // two characters a cell: no room for English
     }
 }
 void drawCalMoon(lv_event_t* e);
@@ -897,7 +962,10 @@ void renderCalendar(const Model& m){
     if(m.calendarView==2){drawModel=&m;lv_obj_invalidate(calMoon);return;}
     snprintf(text,sizeof(text),"%d年%d月",m.calendarYear,m.calendarMonth);setLabel(calendarTitle,text);
     LunarDate lunar{};toLunar({m.calendarYear,m.calendarMonth,15},lunar);char stem[7];ganzhi(lunar.year,stem);
-    snprintf(text,sizeof(text),"%s%s年%s",stem,zodiac(lunar.year),holidayYearKnown(m.calendarYear)?"":" · 无假期数据");setLabel(calendarYearName,text);
+    if(uiLanguage==Language::English)*stem=0;
+    snprintf(text,sizeof(text),"%s%s年%s",stem,zodiac(lunar.year),holidayYearKnown(m.calendarYear)?"":" · 无假期数据");
+    if(uiLanguage==Language::English&&!holidayYearKnown(m.calendarYear))strcpy(text,"无假期数据");  // no room for both
+    setLabel(calendarYearName,text);
     // Redraw the month only when it, or today, changes.
     static int shown=-1;const time_t now=time(nullptr);const int key=((m.calendarYear*12+m.calendarMonth)*32+m.calendarDay)*40+static_cast<int>(now/86400%40);
     if(key!=shown){shown=key;lv_obj_invalidate(calendarGrid);}
@@ -946,6 +1014,7 @@ void renderCountdown(const Model& m){
             setLabel(countUnit,it.days?"天":"就是今天");
             static const char* const week[]{"日","一","二","三","四","五","六"};LunarDate lunar{};toLunar(it.date,lunar);
             snprintf(text,sizeof(text),"%d-%02d-%02d 周%s · %s%s%s",it.date.year,it.date.month,it.date.day,week[weekday(it.date)],lunar.leap?"闰":"",lunarMonthName(lunar.month),lunarDayName(lunar.day));
+            if(uiLanguage==Language::English)snprintf(text,sizeof(text),"%d-%02d-%02d %s",it.date.year,it.date.month,it.date.day,tr(week[weekday(it.date)]));  // no lunar date
             setLabel(countDate,text);
         }
         setTextColor(countDays,lv_color_hex(it.days<0?0xff8a73:kAccent),0);
@@ -1237,13 +1306,20 @@ struct Painter{
         // One line: English that does not fit takes the smaller Latin font, then is cut with "…" (the Chinese was laid out for its width).
         char cut[192];
         const auto width=[](const char* s,size_t n,const lv_font_t* f){lv_text_attributes_t plain{};plain.text_flags=LV_TEXT_FLAG_NONE;return lv_text_get_width(s,n,f,&plain);};
-        if(uiLanguage==Language::English&&width(d.text,strlen(d.text),font)>x2-x1){
-            const bool ascii=std::all_of(d.text,d.text+strlen(d.text),[](char c){return static_cast<unsigned char>(c)<0x80;});
-            if(ascii&&font==LV_FONT_DEFAULT&&width(d.text,strlen(d.text),&lv_font_montserrat_14)<=x2-x1)font=&lv_font_montserrat_14;
+        if(uiLanguage==Language::English&&width(d.text,strlen(d.text),font)>x2-x1+1){
+            const char* latin=font==LV_FONT_DEFAULT?latinText(d.text,cut):nullptr;
+            if(latin&&width(latin,strlen(latin),&lv_font_montserrat_14)<=x2-x1+1){font=&lv_font_montserrat_14;d.text=latin;}
             else{size_t n=std::min(strlen(d.text),sizeof(cut)-4);memcpy(cut,d.text,n);
-                while(n){while(n&&(static_cast<unsigned char>(cut[n-1])&0xc0)==0x80)--n;if(n)--n;memcpy(cut+n,"…",4);if(width(cut,n+3,font)<=x2-x1)break;}
-                d.text=cut;}
+                while(n){while(n&&(static_cast<unsigned char>(cut[n-1])&0xc0)==0x80)--n;if(n)--n;memcpy(cut+n,"…",4);if(width(cut,n+3,font)<=x2-x1+1)break;}
+                d.text=cut;
+#ifdef PASSPORT_SIM_ENGLISH
+                if(capturing)shownReport("UI_CUT",cut);
+#endif
+            }
         }
+#ifdef PASSPORT_SIM_ENGLISH
+        if(capturing){const int w=width(d.text,strlen(d.text),font),left=shownLeft(area.x1+x1,area.x1+x2,w,align);shownAdd(left,area.y1+y,left+w,area.y1+y+lv_font_get_line_height(font),d.text);}
+#endif
         d.font=font;d.color=lv_color_hex(color);d.align=align;
         lv_area_t a{area.x1+x1,area.y1+y,area.x1+x2,area.y1+y+lv_font_get_line_height(font)};lv_draw_label(layer,&d,&a);
     }
@@ -1477,6 +1553,11 @@ const char* issuedShort(const WeatherWarning& w,char (&out)[8]){
     char today[8];const time_t now=time(nullptr);tm local{};localtime_r(&now,&local);strftime(today,sizeof(today),"%m/%d",&local);
     snprintf(out,sizeof(out),"%.5s",strlen(w.time)<11?"":strncmp(w.time,today,5)?w.time:w.time+6);return out;
 }
+// "大风黄色预警", "Gale · Yellow".
+void warningTitle(char* out,size_t size,const WeatherWarning& w){
+    const char* level=kWarningLevels[w.level%4];
+    if(uiLanguage==Language::English)snprintf(out,size,"%s · %s",tr(w.type),tr(level));else snprintf(out,size,"%s%s预警",w.type,level);
+}
 // A row per warning, highest first: the kind in its level's colour and when, then who issued it.
 void drawWarnings(Painter& p,const WeatherForecast& f){
     char text[64],when[8];
@@ -1485,7 +1566,7 @@ void drawWarnings(Painter& p,const WeatherForecast& f){
     for(unsigned i=0;i<f.warnings;++i){
         const auto& w=f.warning[i];const int y=i*49;const uint32_t color=kWarningColors[w.level%4];
         p.rect(0,y,223,y+44,kPanel,8);p.rect(0,y,5,y+44,color,3);
-        snprintf(text,sizeof(text),"%s%s预警",w.type,kWarningLevels[w.level%4]);p.text(text,14,y+4,170,color);
+        warningTitle(text,sizeof(text),w);p.text(text,14,y+4,170,color);
         p.text(issuedShort(w,when),160,y+4,216,kMuted,LV_TEXT_ALIGN_RIGHT);
         if(w.places>1)snprintf(text,sizeof(text),"%s 等 %u 地",w.where,w.places);else snprintf(text,sizeof(text),"%s",w.where);
         p.text(text,14,y+24,216,kMuted);
@@ -1514,6 +1595,8 @@ const char* wrapEnd(const char* s,int room){
 // Text wrapped to the panel's width, 20 px a line from y, at most `most` lines; a longer text ends in "…".
 // words: English wraps between words (wrapEnd).
 void paragraph(Painter& p,const char* s,int y,unsigned most,uint32_t color,int x1=0,int x2=223,bool words=false){
+    // A text of ours in English, whole: Painter::text sees one line at a time. tr() cuts longer ones, which are never ours.
+    if(uiLanguage==Language::English&&strlen(s)<190){const char* english=tr(s);if(english!=s&&!i18n::chinese(english)){s=english;words=true;}}
     for(unsigned line=0;*s&&line<most;++line){
         const bool last=line+1==most;const int full=x2-x1+1;
         if(words)while(*s==' ')++s;
@@ -1528,7 +1611,7 @@ void paragraph(Painter& p,const char* s,int y,unsigned most,uint32_t color,int x
 void drawWarningText(Painter& p,const WeatherForecast& f,unsigned i){
     const auto& w=f.warning[i];const uint32_t color=kWarningColors[w.level%4];char text[48],when[8];
     p.rect(0,0,223,24,kPanel,6);p.rect(0,0,5,24,color,3);
-    snprintf(text,sizeof(text),"%s%s预警",w.type,kWarningLevels[w.level%4]);p.text(text,14,2,170,color);
+    warningTitle(text,sizeof(text),w);p.text(text,14,2,170,color);
     p.text(issuedShort(w,when),160,2,216,kMuted,LV_TEXT_ALIGN_RIGHT);
     if(f.detailFor!=i){p.text("正在获取预警原文",0,70,223,kMuted,LV_TEXT_ALIGN_CENTER);return;}
     paragraph(p,f.detail,32,8,kText);
@@ -1546,10 +1629,12 @@ void drawForecast(lv_event_t* e){
         for(unsigned i=0;i<f.days;++i){
             const auto& d=f.day[i];const int y=i*27;
             p.rect(0,y,223,y+24,i?kPanel:kBorder,6);
-            if(i<2)snprintf(text,sizeof(text),"%s",i?"明天":"今天");else if(f.weekday<7)snprintf(text,sizeof(text),"%s",week[(f.weekday+i)%7]);else snprintf(text,sizeof(text),"第%u天",i+1);
+            const bool english=uiLanguage==Language::English;  // "Tomorrow" is too long: the weekday
+            if(!i||(i==1&&(!english||f.weekday>=7)))snprintf(text,sizeof(text),"%s",i?"明天":"今天");else if(f.weekday<7)snprintf(text,sizeof(text),"%s",week[(f.weekday+i)%7]);else snprintf(text,sizeof(text),"第%u天",i+1);
             p.text(text,6,y+3,48,i?kMuted:kText);
-            const uint32_t sky=skyColor(d.code);p.rect(50,y+8,59,y+17,sky,5);p.text(weatherName(d.code),64,y+3,130,sky);
-            if(d.rain<=100){snprintf(text,sizeof(text),"%u%%",d.rain);p.text(text,124,y+3,158,d.rain>=50?0x00baf2:kMuted,LV_TEXT_ALIGN_RIGHT);}
+            const uint32_t sky=skyColor(d.code);p.rect(50,y+8,59,y+17,sky,5);
+            p.text(brief("预报",weatherName(d.code)),english?61:64,y+3,english?126:130,sky);
+            if(d.rain<=100){snprintf(text,sizeof(text),"%u%%",d.rain);p.text(text,english?122:124,y+3,english?161:158,d.rain>=50?0x00baf2:kMuted,LV_TEXT_ALIGN_RIGHT,english?&lv_font_montserrat_14:LV_FONT_DEFAULT);}
             snprintf(text,sizeof(text),"%d~%d°",d.low,d.high);p.text(text,162,y+3,216,kText,LV_TEXT_ALIGN_RIGHT);
         }
         return;
@@ -1592,7 +1677,7 @@ void renderForecast(const Model& m){
         // Which warning and who issued it.
         snprintf(text,sizeof(text),"%u/%u  ·  %s",m.forecastWarn,f.warnings,f.warning[m.forecastWarn-1].where);
     }
-    else snprintf(text,sizeof(text),"%s  ·  %s",f.city,m.livePhase==LivePhase::Error?m.liveState:m.livePhase==LivePhase::Loading?"正在刷新":m.forecastView==3?"气象预警":m.forecastView==2?"空气质量 · 国标":m.forecastView?"24 小时 · 当地":"7 天 · 当地");
+    else snprintf(text,sizeof(text),"%s  ·  %s",f.city,m.livePhase==LivePhase::Error?m.liveState:m.livePhase==LivePhase::Loading?"正在刷新":m.forecastView==3?"气象预警":m.forecastView==2?(uiLanguage==Language::English?"China AQI":"空气质量 · 国标"):m.forecastView?"24 小时 · 当地":"7 天 · 当地");
     setLabel(fcMeta,text);lv_obj_invalidate(fcView);
 }
 // 白噪音: a row per sound and the sleep-timer row; the playing sound shows moving bars.
@@ -1636,7 +1721,7 @@ void alarmDay(char* out,size_t size,time_t at,time_t clock){
     static const char* const week[]{"周日","周一","周二","周三","周四","周五","周六"};
     tm n{},t{};localtime_r(&at,&n);localtime_r(&clock,&t);
     const int days=dayNumber({n.tm_year+1900,n.tm_mon+1,n.tm_mday})-dayNumber({t.tm_year+1900,t.tm_mon+1,t.tm_mday});
-    if(days<3)snprintf(out,size,"%s",days==0?"今天":days==1?"明天":"后天");else snprintf(out,size,"%d月%d日%s",n.tm_mon+1,n.tm_mday,week[n.tm_wday]);
+    if(days<(uiLanguage==Language::English?2:3))snprintf(out,size,"%s",days==0?"今天":days==1?"明天":"后天");else snprintf(out,size,"%d月%d日%s",n.tm_mon+1,n.tm_mday,week[n.tm_wday]);
 }
 void drawListening(Painter& p,const Model& m,uint64_t now,const char* listenNote,const char* recognizeNote,const char* listenTitle="正在听，说完按确认");
 void drawAlarmClock(Painter& p,const Model& m,const AlarmPrefs& a,time_t clock){
@@ -1644,7 +1729,7 @@ void drawAlarmClock(Painter& p,const Model& m,const AlarmPrefs& a,time_t clock){
     snprintf(text,sizeof(text),"%02u:%02u",a.hour,a.minute);p.text(text,0,2,223,a.mode?kText:kMuted,LV_TEXT_ALIGN_CENTER,&lv_font_montserrat_48);
     for(unsigned i=0;i<4;++i){
         const int x=i*56;const bool on=i==a.mode;
-        p.rect(x,60,x+54,86,on?kAccent:kPanel,13);p.text(kAlarmModes[i],x,63,x+54,on?kBg:kMuted,LV_TEXT_ALIGN_CENTER);
+        p.rect(x,60,x+54,86,on?kAccent:kPanel,13);p.text(brief("闹钟",kAlarmModes[i]),x,63,x+54,on?kBg:kMuted,LV_TEXT_ALIGN_CENTER);
     }
     const time_t next=m.clockValid?nextAlarm(a,clock):0;
     if(next){
@@ -1718,8 +1803,8 @@ void drawAlarm(lv_event_t* e){
         const auto& a=list.items[i];const int y=68+int(i)*30;const bool picked=m.alarmIndex==i+1;
         p.rect(0,y,223,y+27,picked?(m.alarmArmed?0x5a1d24:kBorder):kPanel,8);
         snprintf(text,sizeof(text),"%02u:%02u",a.hour,a.minute);p.text(text,10,y+1,90,a.mode?kText:kMuted,LV_TEXT_ALIGN_LEFT,&lv_font_montserrat_24);
-        if(const time_t at=m.clockValid?nextAlarm(a,clock):0){char day[24];alarmDay(day,sizeof(day),at,clock);p.text(day,92,y+3,160,kMuted);}
-        p.rect(160,y+4,216,y+24,a.mode?kAccent:kPanel,10);p.text(kAlarmModes[a.mode%4],160,y+3,216,a.mode?kBg:kMuted,LV_TEXT_ALIGN_CENTER);
+        if(const time_t at=m.clockValid?nextAlarm(a,clock):0){char day[24];alarmDay(day,sizeof(day),at,clock);p.text(day,uiLanguage==Language::English?83:92,y+3,160,kMuted);}
+        p.rect(160,y+4,216,y+24,a.mode?kAccent:kPanel,10);p.text(brief("闹钟",kAlarmModes[a.mode%4]),160,y+3,216,a.mode?kBg:kMuted,LV_TEXT_ALIGN_CENTER);
     }
     {const int y=68+int(list.count)*30;const bool picked=m.timerPicked(),on=m.timerEnd||m.timerLeft;
      p.rect(0,y,223,y+27,picked?kBorder:kPanel,8);p.text("倒计时",10,y+3,90,kText);
@@ -1768,7 +1853,7 @@ void drawStockDetail(Painter& p,const Model& m){
     stockPrice(text,sizeof(text),r.price,decimals);p.text(text,2,20,223,color,LV_TEXT_ALIGN_LEFT,&lv_font_montserrat_48);
     if(std::isfinite(r.change)&&std::isfinite(r.pct))snprintf(text,sizeof(text),"%+.*f   %+.2f%%",static_cast<int>(decimals),double(r.change),double(r.pct));else snprintf(text,sizeof(text),"--");
     p.text(text,4,70,150,color);
-    if(std::isfinite(r.amount)&&r.amount>0){if(r.amount>=1e8f)snprintf(text,sizeof(text),"额 %.1f亿",double(r.amount)/1e8);else snprintf(text,sizeof(text),"额 %.0f万",double(r.amount)/1e4);p.text(text,120,70,219,kMuted,LV_TEXT_ALIGN_RIGHT);}
+    if(std::isfinite(r.amount)&&r.amount>0){if(uiLanguage==Language::English)snprintf(text,sizeof(text),r.amount>=1e9f?"Vol %.1fB":"Vol %.1fM",double(r.amount)/(r.amount>=1e9f?1e9:1e6));else if(r.amount>=1e8f)snprintf(text,sizeof(text),"额 %.1f亿",double(r.amount)/1e8);else snprintf(text,sizeof(text),"额 %.0f万",double(r.amount)/1e4);p.text(text,120,70,219,kMuted,LV_TEXT_ALIGN_RIGHT);}
     // The chart: 94-192, its axis under it.
     constexpr int top=94,bottom=192;
     p.rect(0,top,223,bottom,kPanel,8);
@@ -1807,7 +1892,7 @@ void drawStockDetail(Painter& p,const Model& m){
         p.text(m.chartMid,60,bottom+1,164,kMuted,LV_TEXT_ALIGN_CENTER);
         p.text(m.chartTo,140,bottom+1,221,kMuted,LV_TEXT_ALIGN_RIGHT);
     }
-    const auto stat=[&](int x,int y,const char* name,float v){p.text(name,x,y,x+40,kMuted);char s[16];stockPrice(s,sizeof(s),v,decimals);p.text(s,x+38,y,x+106,kText);};
+    const auto stat=[&](int x,int y,const char* name,float v){p.text(name,x,y,x+40,kMuted);char s[16];stockPrice(s,sizeof(s),v,decimals);p.text(s,x+(uiLanguage==Language::English&&x<100?44:38),y,x+106,kText);};
     stat(4,212,"今开",r.open);stat(116,212,"最高",r.high);stat(4,232,"昨收",r.prev);stat(116,232,"最低",r.low);
 }
 void drawListening(Painter& p,const Model& m,uint64_t now,const char* listenNote,const char* recognizeNote,const char* listenTitle);
@@ -1826,7 +1911,7 @@ lv_obj_t *macroRoot,*macroView;
 void macroValue(char* out,size_t size,float value,const char* unit,bool sign=false){
     if(!std::isfinite(value)){snprintf(out,size,"--");return;}
     const unsigned decimals=!strcmp(unit,"bp")||!strcmp(unit,"万桶/日")?1:2;
-    snprintf(out,size,sign?"%+.*f%s":"%.*f%s",int(decimals),double(value),unit);
+    const char* shown=uiLanguage==Language::English&&!strcmp(unit,"点")?"":tr(unit);snprintf(out,size,sign?"%+.*f%s%s":"%.*f%s%s",int(decimals),double(value),shown!=unit&&strlen(shown)>1?" ":"",shown);
 }
 void drawMacro(lv_event_t* e){
     const auto& m=*drawModel;auto p=painter(e);const auto& view=m.page.macro;char text[160],date[16];
@@ -1849,7 +1934,7 @@ void drawMacro(lv_event_t* e){
             p.rect(0,y,223,y+33,i==m.macroIndex?panel:kPanel,8);p.text(s.name,8,y+1,135,kText);
             macroValue(text,sizeof(text),r.value,strlen(s.unit)>3?"":s.unit);p.text(text,120,y+1,216,kText,LV_TEXT_ALIGN_RIGHT);
             macroDate(date,sizeof(date),r.date);p.text(date,8,y+18,110,kMuted,LV_TEXT_ALIGN_LEFT,&lv_font_montserrat_14);
-            macroValue(text,sizeof(text),macroDelta(r),macroDeltaUnit(s),true);p.text(text,108,y+18,216,stockColor(macroDelta(r)),LV_TEXT_ALIGN_RIGHT);
+            macroValue(text,sizeof(text),macroDelta(r),uiLanguage==Language::English&&strlen(s.unit)>3?"":macroDeltaUnit(s),true);p.text(text,108,y+18,216,stockColor(macroDelta(r)),LV_TEXT_ALIGN_RIGHT);
         }
         return;
     }
@@ -1869,7 +1954,7 @@ void drawMacro(lv_event_t* e){
         for(unsigned i=1;i<count;++i)p.line(x(i-1),y(view.chart[first+i-1]),x(i),y(view.chart[first+i]),color,2);
         if(count==1)p.rect(x(0)-1,y(view.chart[first])-1,x(0)+1,y(view.chart[first])+1,color,2);
         macroValue(text,sizeof(text),value(high),"");p.text(text,4,top+1,120,kMuted,LV_TEXT_ALIGN_LEFT,&lv_font_montserrat_14);
-        snprintf(text,sizeof(text),"近%u期 · %s",std::min<unsigned>(m.macroLong?60:12,view.points),spec.frequency);p.text(text,100,top+1,218,kMuted,LV_TEXT_ALIGN_RIGHT);
+        snprintf(text,sizeof(text),"近%u期 · %s",std::min<unsigned>(m.macroLong?60:12,view.points),spec.frequency);p.text(text,84,top+1,218,kMuted,LV_TEXT_ALIGN_RIGHT);
         macroDate(date,sizeof(date),m.macroLong?view.from:view.zoomFrom);p.text(date,2,bottom+2,112,kMuted,LV_TEXT_ALIGN_LEFT,&lv_font_montserrat_14);
         macroDate(date,sizeof(date),view.to);p.text(date,112,bottom+2,221,kMuted,LV_TEXT_ALIGN_RIGHT,&lv_font_montserrat_14);
     }
@@ -1927,8 +2012,9 @@ void drawTyphoonMap(Painter& p,const TyphoonView& t,bool active){
     for(int lon=int(std::ceil(map.west/step))*step;;lon+=step){const int at=x(lon*10);if(at>220)break;if(at<4)continue;
         p.rect(at,kMapTop+1,at,kMapBottom-1,kGrid);snprintf(text,sizeof(text),"%dE",lon);p.text(text,at+2,kMapBottom-16,at+40,0x5f7f94,LV_TEXT_ALIGN_LEFT,&lv_font_montserrat_14);}
     for(int lat=int(std::floor(map.north/step))*step;;lat-=step){const int at=y(lat*10);if(at>kMapBottom-20)break;if(at<kMapTop+4)continue;
-        p.rect(1,at,222,at,kGrid);snprintf(text,sizeof(text),"%dN",lat);p.text(text,4,at-15,44,0x5f7f94,LV_TEXT_ALIGN_LEFT,&lv_font_montserrat_14);}
-    if(city){const int cx=x(t.cityLon),cy=y(t.cityLat);p.rect(cx-3,cy-3,cx+3,cy+3,kAccent,1);p.text(t.city,cx+6,cy-10,cx+80,kAccent);}
+        p.rect(1,at,222,at,kGrid);if(city&&x(t.cityLon)<44&&std::abs(y(t.cityLat)-at+5)<18)continue;snprintf(text,sizeof(text),"%dN",lat);  // not under the city's name
+        p.text(text,4,at-15,44,0x5f7f94,LV_TEXT_ALIGN_LEFT,&lv_font_montserrat_14);}
+    if(city){const int cx=x(t.cityLon),cy=y(t.cityLat);p.rect(cx-3,cy-3,cx+3,cy+3,kAccent,1);p.text(t.city,cx+6,cy-10,cx+96,kAccent);}
     // The track coloured by grade, then the forecast dashed from where it is now.
     for(unsigned i=1;i<t.points;++i)p.line(x(t.track[i-1].lon),y(t.track[i-1].lat),x(t.track[i].lon),y(t.track[i].lat),kTyphoonColors[std::min<unsigned>(t.track[i].grade,6)],2);
     int fx=x(t.track[t.points-1].lon),fy=y(t.track[t.points-1].lat);
@@ -1953,7 +2039,7 @@ void drawTyphoon(lv_event_t* e){
     const auto& now=t.track[t.points-1];constexpr int line=kMapBottom+6;
     if(row.active){
         const uint32_t color=kTyphoonColors[std::min<unsigned>(now.grade,6)];
-        p.rect(0,line,92,line+21,color,6);p.text(kTyphoonGrades[std::min<unsigned>(now.grade,6)],0,line+1,92,kBg,LV_TEXT_ALIGN_CENTER);
+        p.rect(0,line,92,line+21,color,6);p.text(brief("台风",kTyphoonGrades[std::min<unsigned>(now.grade,6)]),0,line+1,92,kBg,LV_TEXT_ALIGN_CENTER);
         force(text,sizeof(text),t.wind);p.text(text,96,line+1,222,kText,LV_TEXT_ALIGN_RIGHT);
         if(t.cityLat!=INT16_MIN)snprintf(text,sizeof(text),"距%s %.0f km",t.city,distanceKm(t.cityLat/10.,t.cityLon/10.,now.lat/10.,now.lon/10.));else snprintf(text,sizeof(text),"中心气压");
         p.text(text,0,line+26,160,kMuted);snprintf(text,sizeof(text),"%u hPa",t.pressure);p.text(text,160,line+26,222,kText,LV_TEXT_ALIGN_RIGHT);
@@ -1962,7 +2048,7 @@ void drawTyphoon(lv_event_t* e){
         p.text(text,0,line+50,130,kMuted);fixTime(t.at,when,sizeof(when));p.text(when,130,line+50,222,kMuted,LV_TEXT_ALIGN_RIGHT);
     }else{
         const uint32_t color=kTyphoonColors[std::min<unsigned>(t.peakGrade,6)];
-        snprintf(text,sizeof(text),"最强 %s",kTyphoonGrades[std::min<unsigned>(t.peakGrade,6)]);p.text(text,0,line+1,130,color);
+        snprintf(text,sizeof(text),"最强 %s",brief("台风",kTyphoonGrades[std::min<unsigned>(t.peakGrade,6)]));p.text(text,0,line+1,130,color);
         snprintf(text,sizeof(text),"%u hPa",t.lowest);p.text(text,130,line+1,222,kText,LV_TEXT_ALIGN_RIGHT);
         p.text("最大风速",0,line+26,80,kMuted);force(text,sizeof(text),t.peakWind);p.text(text,80,line+26,222,kText,LV_TEXT_ALIGN_RIGHT);
         p.text("最后定位",0,line+50,120,kMuted);fixTime(t.at,when,sizeof(when));p.text(when,120,line+50,222,kMuted,LV_TEXT_ALIGN_RIGHT);
@@ -1977,12 +2063,12 @@ void renderTyphoon(const Model& m){drawModel=&m;lv_obj_invalidate(tyView);}
 // its full title and Baidu's summary.
 lv_obj_t *hotRoot,*hotView;
 uint32_t hotRankColor(unsigned rank){return rank==1?0xf04848:rank==2?0xff8a3c:rank==3?0xf5b83d:kMuted;}
-void hotHeat(char* out,size_t size,uint32_t score){if(score>=10000)snprintf(out,size,"%lu万",static_cast<unsigned long>((score+5000)/10000));else snprintf(out,size,"%lu",static_cast<unsigned long>(score));}
+void hotHeat(char* out,size_t size,uint32_t score){if(score>=10000&&uiLanguage==Language::English)snprintf(out,size,score>=1000000?"%.1fM":"%.0fK",score/(score>=1000000?1e6:1e3));else if(score>=10000)snprintf(out,size,"%lu万",static_cast<unsigned long>((score+5000)/10000));else snprintf(out,size,"%lu",static_cast<unsigned long>(score));}
 // Ranks count from 1 under a pinned item, which shows 顶.
 unsigned hotRank(const Model& m,unsigned i){return i+(m.hotCount&&m.page.hot.rows[0].tag==kHotPinned?0:1);}
 void hotTag(Painter& p,uint8_t tag,int x,int y){
     if(tag!=1&&tag!=3)return;
-    p.rect(x,y,x+19,y+19,tag==1?0xff8a3c:0xf04848,5);p.text(tag==1?"新":"热",x,y+1,x+19,0xffffff,LV_TEXT_ALIGN_CENTER);
+    p.rect(x,y,x+19,y+19,tag==1?0xff8a3c:0xf04848,5);p.text(brief("热榜",tag==1?"新":"热"),x,y+1,x+19,0xffffff,LV_TEXT_ALIGN_CENTER);
 }
 void drawHotList(Painter& p,const Model& m){
     char text[64],heat[16];
@@ -2183,7 +2269,7 @@ void drawCalMoon(lv_event_t* e){
     static const char* const week[]{"日","一","二","三","四","五","六"};
     const Date date{m.calendarYear,m.calendarMonth,m.calendarDay};const int today=dayNumber(date);
     snprintf(text,sizeof(text),"%d月%d日 星期%s",date.month,date.day,week[weekday(date)]);p.text(text,0,0,150,kText);
-    LunarDate lunar{};toLunar(date,lunar);snprintf(text,sizeof(text),"农历%s%s%s",lunar.leap?"闰":"",lunarMonthName(lunar.month),lunarDayName(lunar.day));p.text(text,100,0,223,kAccent,LV_TEXT_ALIGN_RIGHT);
+    if(uiLanguage==Language::Chinese){LunarDate lunar{};toLunar(date,lunar);snprintf(text,sizeof(text),"农历%s%s%s",lunar.leap?"闰":"",lunarMonthName(lunar.month),lunarDayName(lunar.day));p.text(text,100,0,223,kAccent,LV_TEXT_ALIGN_RIGHT);}
     // The disc: the dark side, then the lit part row by row (waxing lights the right, waning the left).
     constexpr int cx=50,cy=74,r=46;
     p.rect(cx-r,cy-r,cx+r,cy+r,0x1c2b38,r);
@@ -2195,19 +2281,20 @@ void drawCalMoon(lv_event_t* e){
         if(w>0&&x2>=x1)p.rect(x1,y,x2,y,kMoonLight);
     }
     // Beside it: the phase, the lit share, the age, and the next full or new moon.
-    p.text(moonPhaseName(d.today,d.elongation),106,22,223,kMoonLight,LV_TEXT_ALIGN_LEFT,&passport_ui_font_x2);
+    const bool english=uiLanguage==Language::English;
+    if(english)p.text(moonPhaseName(d.today,d.elongation),96,34,223,kMoonLight);else p.text(moonPhaseName(d.today,d.elongation),106,22,223,kMoonLight,LV_TEXT_ALIGN_LEFT,&passport_ui_font_x2);
     snprintf(text,sizeof(text),"照亮 %d%%",int(lround(moonLit(d.elongation)*100)));p.text(text,106,60,223,kText);
     snprintf(text,sizeof(text),"月龄 %.1f 天",d.age);p.text(text,106,81,223,kMuted);
     const auto localDay=[](double at){const time_t t=static_cast<time_t>(at);tm l{};localtime_r(&t,&l);return dayNumber({l.tm_year+1900,l.tm_mon+1,l.tm_mday});};
     const int major=d.next[2]<d.next[0]?2:0,until=localDay(d.next[major])-today;
-    if(until>0)snprintf(text,sizeof(text),"%s还有 %d 天",major?"满月":"新月",until);else snprintf(text,sizeof(text),"今天%s",major?"满月":"新月");
+    if(until>0)snprintf(text,sizeof(text),english?"%s: %d d":"%s还有 %d 天",tr(major?"满月":"新月"),until);else snprintf(text,sizeof(text),english?"%s today":"今天%s",tr(major?"满月":"新月"));
     p.text(text,106,102,223,kAccent);
     // The next four quarters, soonest first.
     p.rect(0,126,223,204,kPanel,8);
     int order[4]{0,1,2,3};std::sort(order,order+4,[&](int a,int b){return d.next[a]<d.next[b];});
     for(int i=0;i<4;++i){
         const int q=order[i],y=129+i*19;const time_t at=static_cast<time_t>(d.next[q]);tm t{};localtime_r(&at,&t);
-        p.text(moonQuarterName(q),8,y,60,q==2?kMoonLight:kText);
+        p.text(brief("月相",moonQuarterName(q)),8,y,60,q==2?kMoonLight:kText);
         snprintf(text,sizeof(text),"%d月%d日 周%s",t.tm_mon+1,t.tm_mday,week[t.tm_wday]);p.text(text,64,y,170,kMuted);
         snprintf(text,sizeof(text),"%02d:%02d",t.tm_hour,t.tm_min);p.text(text,160,y+2,215,kMuted,LV_TEXT_ALIGN_RIGHT,&lv_font_montserrat_14);
     }
@@ -2215,9 +2302,9 @@ void drawCalMoon(lv_event_t* e){
     int last,next;Date lastDate{},nextDate{};
     if(!solarTermsAround(date,last,lastDate,next,nextDate))return;
     p.rect(0,210,223,254,kPanel,8);
-    snprintf(text,sizeof(text),"%s · %s",kSolarTermNames[last],kSolarTermNotes[last]);p.text(text,8,212,215,kText);
-    snprintf(text,sizeof(text),"下个 %s  %d月%d日",kSolarTermNames[next],nextDate.month,nextDate.day);p.text(text,8,232,160,kMuted);
-    snprintf(text,sizeof(text),"%d 天后",dayNumber(nextDate)-today);p.text(text,150,232,215,kAccent,LV_TEXT_ALIGN_RIGHT);
+    snprintf(text,sizeof(text),english?"%s":"%s · %s",kSolarTermNames[last],kSolarTermNotes[last]);p.text(text,8,212,215,kText);  // English: no room for the note, nor for the days left below
+    snprintf(text,sizeof(text),"下个 %s  %d月%d日",kSolarTermNames[next],nextDate.month,nextDate.day);p.text(text,8,232,english?215:160,kMuted);
+    if(!english){snprintf(text,sizeof(text),"%d 天后",dayNumber(nextDate)-today);p.text(text,150,232,215,kAccent,LV_TEXT_ALIGN_RIGHT);}
 }
 // 待办提醒: a 录音 row over the todos (the soonest reminder first, done ones last and struck through), the card of a
 // reminder going off, or the listening screen.
@@ -2316,7 +2403,7 @@ void drawLedger(lv_event_t* e){
         const bool income=entry.category==kLedgerIncome;const uint32_t color=kLedgerColors[entry.category];
         p.rect(0,y,223,y+36,picked?kBorder:kPanel,8);
         // The category's first character on its colour.
-        p.rect(6,y+6,30,y+30,color,6);fitText(text,sizeof(text),kLedgerCategories[entry.category],3);p.text(text,6,y+8,30,kBg,LV_TEXT_ALIGN_CENTER);
+        p.rect(6,y+6,30,y+30,color,6);fitText(text,sizeof(text),tr(kLedgerCategories[entry.category]),uiLanguage==Language::English?1:3);p.text(text,6,y+8,30,kBg,LV_TEXT_ALIGN_CENTER);
         const char* end=lineEnd(entry.note,104);const bool more=*end;if(more)end=lineEnd(entry.note,104-lv_font_get_glyph_width(LV_FONT_DEFAULT,0x2026,0));
         fitText(text,sizeof(text)-3,entry.note,end-entry.note);if(more)strcat(text,"…");p.text(text,38,y,146,kText);
         const time_t at=entry.at;tm t{};localtime_r(&at,&t);snprintf(text,sizeof(text),"%02d:%02d · %s",t.tm_hour,t.tm_min,kLedgerCategories[entry.category]);
@@ -2341,7 +2428,7 @@ uint32_t healthInk(const HealthEntry& e){static constexpr uint32_t inks[]{kText,
 // When: "08:12" today, then 昨天, "3天前" and "11/03".
 void healthWhen(time_t at,time_t now,char* out,size_t size){
     const int days=healthDay(now)-healthDay(at);tm t{};localtime_r(&at,&t);
-    if(days<=0)snprintf(out,size,"%02d:%02d",t.tm_hour,t.tm_min);else if(days==1)snprintf(out,size,"昨天");
+    if(days<=0)snprintf(out,size,"%02d:%02d",t.tm_hour,t.tm_min);else if(days==1&&uiLanguage==Language::Chinese)snprintf(out,size,"昨天");
     else if(days<7)snprintf(out,size,"%d天前",days);else snprintf(out,size,"%d/%02d",t.tm_mon+1,t.tm_mday);
 }
 // 亲密: how many in the last `days` days (0: this calendar month).
@@ -2362,6 +2449,7 @@ void drawHealthOverview(Painter& p,const Model& m,time_t now){
     tm t{};localtime_r(&now,&t);static const char* const week[]{"周日","周一","周二","周三","周四","周五","周六"};
     snprintf(text,sizeof(text),"%d月%d日 %s",t.tm_mon+1,t.tm_mday,week[t.tm_wday]);
     healthHeader(p,m,m.healthKind()==HealthKind::Water?"再长按下键减一杯":"再长按下键删除最近一条",text);
+    const bool english=uiLanguage==Language::English;const int mid=english?102:80;  // English names are longer: the second column starts further right
     HealthKind kinds[kHealthKinds];const unsigned n=m.healthKinds(kinds);const int pitch=n+1>7?28:32;
     for(unsigned row=0;row<=n;++row){
         const int y=26+int(row)*pitch;const bool picked=m.healthRow==row;
@@ -2374,29 +2462,29 @@ void drawHealthOverview(Painter& p,const Model& m,time_t now){
         }
         const auto kind=kinds[row];const uint32_t color=kHealthColors[unsigned(kind)];
         static const char* const marks[]{"水","重","糖","温","压","经","亲"};p.rect(4,y+4,28,y+24,color,6);p.text(marks[unsigned(kind)],4,y+5,28,kBg,LV_TEXT_ALIGN_CENTER);
-        p.text(kHealthNames[unsigned(kind)],36,y+5,kind==HealthKind::Water||kind==HealthKind::Period?80:118,kText);  // values sit right of 120
+        p.text(kHealthNames[unsigned(kind)],36,y+5,kind==HealthKind::Water?mid-1:kind==HealthKind::Period?english?88:80:118,kText);  // values sit right of 120
         if(kind==HealthKind::Water){
             const unsigned cups=b.cups(healthDay(now)),goal=kWaterGoals[m.healthPrefs.goal%4];
-            p.rect(80,y+12,150,y+17,kBg,3);if(cups)p.rect(80,y+12,80+70*std::min(cups,goal)/goal,y+17,color,3);
+            p.rect(mid,y+12,150,y+17,kBg,3);if(cups)p.rect(mid,y+12,mid+(150-mid)*std::min(cups,goal)/goal,y+17,color,3);
             snprintf(text,sizeof(text),"%u/%u 杯",cups,goal);p.text(text,150,y+5,216,cups>=goal?color:kText,LV_TEXT_ALIGN_RIGHT);continue;
         }
         if(kind==HealthKind::Period){
             const auto s=periodState(b,now);
             if(!s.known){p.text("未记录",120,y+5,216,kMuted,LV_TEXT_ALIGN_RIGHT);continue;}
-            if(s.active){p.text("经期中",80,y+5,140,kMuted);snprintf(text,sizeof(text),"第 %d 天",s.day);}
-            else if(s.nextIn>=0){p.text(s.fertile?"易孕期":"预计",80,y+5,140,s.fertile?color:kMuted);snprintf(text,sizeof(text),s.nextIn?"%d 天后":"今天",s.nextIn);}
-            else{p.text("预计",80,y+5,140,kMuted);snprintf(text,sizeof(text),"已推迟 %d 天",-s.nextIn);}
+            if(s.active){p.text(brief("健康","经期中"),english?90:80,y+5,140,kMuted);snprintf(text,sizeof(text),"第 %d 天",s.day);}
+            else if(s.nextIn>=0){p.text(brief("健康",s.fertile?"易孕期":"预计"),english?90:80,y+5,140,s.fertile?color:kMuted);snprintf(text,sizeof(text),s.nextIn?"%d 天后":"今天",s.nextIn);}
+            else{p.text(brief("健康","预计"),english?90:80,y+5,140,kMuted);snprintf(text,sizeof(text),"已推迟 %d 天",-s.nextIn);}
             p.text(text,120,y+5,216,color,LV_TEXT_ALIGN_RIGHT);continue;
         }
         const int i=b.latest(kind);
         if(i<0){p.text("未记录",120,y+5,216,kMuted,LV_TEXT_ALIGN_RIGHT);continue;}
         const auto& e=b.items[i];
         if(kind==HealthKind::Intimacy){
-            healthWhen(e.at,now,text,sizeof(text));p.text(text,80,y+5,150,kMuted);
+            if(!english){healthWhen(e.at,now,text,sizeof(text));p.text(text,80,y+5,150,kMuted);}
             snprintf(text,sizeof(text),"本月 %u 次",intimacyCount(b,now,0));p.text(text,120,y+5,216,kText,LV_TEXT_ALIGN_RIGHT);continue;
         }
-        if(kind==HealthKind::Glucose)snprintf(text,sizeof(text),"%s",kGlucoseTags[e.tag%kGlucoseTagCount]);else healthWhen(e.at,now,text,sizeof(text));
-        p.text(text,80,y+5,150,kMuted);
+        if(kind==HealthKind::Glucose)snprintf(text,sizeof(text),"%s",brief("健康",kGlucoseTags[e.tag%kGlucoseTagCount]));else healthWhen(e.at,now,text,sizeof(text));
+        p.text(text,mid,y+5,english?182:150,kMuted);
         healthValue(e,value,sizeof(value));
         snprintf(text,sizeof(text),"%s%s",value,kind==HealthKind::Weight?" kg":kind==HealthKind::Temp?"℃":"");
         p.text(text,120,y+5,216,healthInk(e),LV_TEXT_ALIGN_RIGHT);
@@ -2444,12 +2532,12 @@ void drawHealthRecords(Painter& p,const Model& m,time_t now){
         p.text(when,8,y+3,110,kMuted);
         healthValue(e,value,sizeof(value));
         if(kind==HealthKind::Water)snprintf(text,sizeof(text),"%s 杯 · %d ml",value,e.v1*e.v2);
-        else if(kind==HealthKind::Period)snprintf(text,sizeof(text),"%s %s",value,kFlowNames[e.v1%4]);
+        else if(kind==HealthKind::Period)snprintf(text,sizeof(text),"%s %s",tr(value),tr(kFlowNames[e.v1%4]));
         else if(kind==HealthKind::Intimacy)snprintf(text,sizeof(text),"%s",e.tag?kProtectNames[e.tag%3]:"未记保护");
-        else if(kind==HealthKind::Glucose)snprintf(text,sizeof(text),"%s %s",kGlucoseTags[e.tag%kGlucoseTagCount],value);
+        else if(kind==HealthKind::Glucose)snprintf(text,sizeof(text),"%s %s",brief("健康",kGlucoseTags[e.tag%kGlucoseTagCount]),value);
         else if(kind==HealthKind::Pressure&&e.v3)snprintf(text,sizeof(text),"%s ♥%d",value,e.v3);
         else snprintf(text,sizeof(text),"%s",value);
-        p.text(text,100,y+3,206,healthInk(e),LV_TEXT_ALIGN_RIGHT);
+        p.text(text,90,y+3,206,healthInk(e),LV_TEXT_ALIGN_RIGHT);
         if(!(e.flags&HealthBook::kSynced))p.rect(212,y+4,216,y+8,kWarn,2);
     }
 }
@@ -2496,7 +2584,7 @@ void trainDay(uint32_t date,unsigned minutes,time_t now,char* out,size_t size){
     static const char* const week[]{"周日","周一","周二","周三","周四","周五","周六"};
     const time_t at=train::epoch(date,minutes);tm t{};localtime_r(&at,&t);
     const int days=int((train::epoch(train::dateOf(at),0)-train::epoch(train::dateOf(now),0)+43200)/86400);
-    if(days>=0&&days<=2)snprintf(out,size,"%s %s",days==0?"今天":days==1?"明天":"后天",week[t.tm_wday]);
+    if(days>=0&&days<=(uiLanguage==Language::English?1:2))snprintf(out,size,"%s %s",tr(days==0?"今天":days==1?"明天":"后天"),tr(week[t.tm_wday]));
     else snprintf(out,size,"%d月%d日 %s",t.tm_mon+1,t.tm_mday,week[t.tm_wday]);
 }
 // The header: a delete asked, a notice, or the title (left) and a note (right).
@@ -2554,7 +2642,7 @@ void drawTrainStops(Painter& p,const Model& m,time_t now){
         const unsigned i=m.trainTop+row;const int y=24+int(row)*26;const auto& s=v.stops[i];const bool picked=i==m.trainIndex;
         p.rect(0,y,223,y+23,picked?kBorder:kPanel,6);
         int x=8;
-        if(i==from||i==to){p.rect(6,y+3,24,y+20,i==from?kTrain:kWarn,4);p.text(i==from?"上":"下",6,y+2,24,kBg,LV_TEXT_ALIGN_CENTER);x=30;}
+        if(i==from||i==to){p.rect(6,y+3,24,y+20,i==from?kTrain:kWarn,4);p.text(brief("车站",i==from?"上":"下"),6,y+2,24,kBg,LV_TEXT_ALIGN_CENTER);x=30;}
         const bool gone=today&&s.depart!=kTrainNoTime&&train::epoch(v.date,s.depart)<now;
         p.text(s.name,x,y+2,110,gone?kMuted:kText);
         if(!i){trainClock(s.depart,a,sizeof(a));snprintf(text,sizeof(text),"始发 %s",a);}
@@ -2624,7 +2712,7 @@ void drawCalc(lv_event_t* e){
     const int y=font==&lv_font_montserrat_48?72:font==&lv_font_montserrat_24?88:92;
     p.text("=",10,y+(font==&lv_font_montserrat_48?14:0),30,kCalc,LV_TEXT_ALIGN_LEFT,&lv_font_montserrat_24);
     p.text(value.c_str(),30,y,214,kText,LV_TEXT_ALIGN_RIGHT,font);
-    if(!words.empty())p.text(words.c_str(),10,126,214,kCalc,LV_TEXT_ALIGN_RIGHT);
+    if(!words.empty()&&uiLanguage==Language::Chinese)p.text(words.c_str(),10,126,214,kCalc,LV_TEXT_ALIGN_RIGHT);
     // This visit's sums, three at a time around the picked one.
     const unsigned top=m.calcCount<=3?0u:std::min<unsigned>(m.calcIndex?m.calcIndex-1u:0u,m.calcCount-3u);
     for(unsigned i=top;i<m.calcCount&&i<top+3;++i){
@@ -2659,7 +2747,7 @@ void drawMorse(lv_event_t* e){
         const int x1=int(i)*45,x2=x1+43;
         if(i==v.tab)p.rect(x1,0,x2,23,kBorder,6);
         // 翻译 and 设置 stay Chinese in the table (spoken words), so English names its tabs here.
-        static const char* const english[]{"Copy","Send","Chart","Text","Setup"};
+        static const char* const english[]{"Copy","Send","Chart","Text","Prefs"};
         p.text(uiLanguage==Language::English?english[i]:morse::kTabs[i],x1,3,x2,i==v.tab?kText:kMuted,LV_TEXT_ALIGN_CENTER);
     }
     // The line under the tabs: a notice (a level unlocked, what was said), else where the tab stands.
@@ -2772,14 +2860,14 @@ lv_obj_t *voiceRoot,*voiceView;
 void drawVoice(lv_event_t* e){
     const auto& m=*drawModel;auto p=painter(e);
     if(m.voiceBusy()){drawListening(p,m,esp_timer_get_time()/1000000,"例：打开 Mac 的微信","听清后马上执行","正在听，说完自动结束");return;}
-    char text[100];const char* s=*m.lastNotice?m.lastNotice:"请按确认，再说一次";
+    char text[100],whole[160];snprintf(whole,sizeof(whole),"%s",tr(*m.lastNotice?m.lastNotice:"请按确认，再说一次"));const char* s=whole;  // translated before it is cut into lines
     for(int line=0;line<3&&*s;++line){
         const char* end=lineEnd(s,214);const bool more=line==2&&*end;if(more)end=lineEnd(s,200);
         fitText(text,sizeof(text)-3,s,end-s);if(more)strcat(text,"…");p.text(text,0,4+line*22,223,*m.lastNotice?kWarn:kText);s=end;
     }
     p.rect(0,84,223,226,kPanel,10);p.text("可以这样说",12,92,220,kMuted);
     struct Example{const char* said;const char* does;bool on;};
-    const Example examples[]{{"「打开汇率」","胸牌",m.voiceJump},{"「打开 Mac 的微信」","电脑",m.macOpen},{"「聊天」","小智",true}};
+    const Example examples[]{{"「打开汇率」","胸牌",m.voiceJump},{"「打开 Mac 的微信」","电脑",m.macOpen&&uiLanguage==Language::Chinese},{"「聊天」","小智",true}};
     int y=120;
     for(const auto& x:examples)if(x.on){p.text(x.said,12,y,220,kText);p.text(x.does,12,y,211,kMuted,LV_TEXT_ALIGN_RIGHT);y+=32;}
     p.text(m.voiceDropAsk?"20 秒内不确认就不删":"10 秒后回到首页",0,236,223,0x5f7f94,LV_TEXT_ALIGN_CENTER);
@@ -2820,13 +2908,15 @@ void drawGuard(lv_event_t* e){
     const auto& m=*drawModel;auto p=painter(e);const auto& g=m.guard;char text[64];
     // The verdict; before the computer answers, how the link is coming along.
     const bool linked=m.livePhase==LivePhase::Ready;const unsigned phase=linked?m.guardPhase:0;
+    // Windows cannot read the signal, so its assistant answers as if on the cable (phase 1) over Bluetooth too.
+    const bool blind=phase==1&&!m.pppConnected;
     static const char* const names[]{"未连接电脑","USB 连接中","在座","即将锁屏","已锁屏"};
     static const uint32_t colors[]{kMuted,0x5fd3ff,0x22c55e,kWarn,kMemoRed};
     p.rect(0,0,223,84,kPanel,10);p.rect(0,0,5,84,colors[phase],3);
-    if(phase==3)snprintf(text,sizeof(text),"%s %u",names[3],m.guardLeft);else snprintf(text,sizeof(text),"%s",names[phase]);
+    if(phase==3)snprintf(text,sizeof(text),"%s %u",names[3],m.guardLeft);else snprintf(text,sizeof(text),"%s",blind?"已连蓝牙":names[phase]);
     p.text(text,14,4,215,colors[phase],LV_TEXT_ALIGN_LEFT,&passport_ui_font_x2);
     static const char* const keeps[]{"防锁屏已关","防锁屏 · 保持亮屏","防锁屏 · 保持在线"};
-    const char* note=!linked?(m.livePhase==LivePhase::Error?m.liveState:m.connectionState):phase==1?"拔线后用蓝牙守护":phase==2?keeps[g.keep]
+    const char* note=!linked?(m.livePhase==LivePhase::Error?m.liveState:m.connectionState):blind?"测不到信号，不会自动锁屏":phase==1?"拔线后用蓝牙守护":phase==2?keeps[g.keep]
         :phase==3?"走远了，回来就不锁":phase==4?(g.wake?"回来时点亮屏幕":"回来后自行解锁"):"等待电脑回应";
     p.text(*m.lastNotice?m.lastNotice:note,14,52,215,*m.lastNotice?kWarn:kMuted);
     // The signal (-100 to -40 dBm) and the line under which you count as away.
@@ -2835,7 +2925,7 @@ void drawGuard(lv_event_t* e){
     if(linked&&m.guardRssi){p.rect(46,100,x(m.guardRssi),110,m.guardRssi>=m.guardLine?0x22c55e:kWarn,5);}
     if(linked&&m.guardLine){p.rect(x(m.guardLine)-1,95,x(m.guardLine)+1,115,kText);}
     if(linked&&m.guardRssi)snprintf(text,sizeof(text),"%d dBm · 线 %d",m.guardRssi,m.guardLine);
-    else snprintf(text,sizeof(text),"%s",phase==1?"USB 时不测信号":"暂无信号读数");
+    else snprintf(text,sizeof(text),"%s",blind?"这台电脑测不到信号":phase==1?"USB 时不测信号":"暂无信号读数");
     p.text(text,46,112,223,0x5f7f94);
     // The settings: Up/Down pick a row, Confirm steps its value.
     static const char* const rows[]{"离开距离","离开确认","防锁屏","回来亮屏"};
@@ -3032,7 +3122,7 @@ void drawScoreMany(Painter& p,const Model& m){
         const auto& c=kScoreSides[i];const int x=int(i%cols)*(cw+gap),y=26+int(i/cols)*(ch+gap),pad=(ch-42)/2;
         if(i==m.scorePick%n){p.rect(x,y,x+cw-1,y+ch-1,c.lit,10);p.rect(x+3,y+3,x+cw-4,y+ch-4,c.dim,8);}
         else p.rect(x,y,x+cw-1,y+ch-1,c.panel,10);
-        p.text(kScoreSideNames[i],x+10,y+pad,x+60,c.lit);
+        p.text(kScoreSideNames[i],x+10,y+pad,x+66,c.lit);
         if(i==leader)p.text("领先",x+10,y+pad+22,x+60,kAccent);
         unsigned v=t.points[i],digits=v>99?3:v>9?2:1;
         const int h=std::min(ch-16,60),dg=std::max(3,h/10),room=cw-64,w=std::min(h/2,(room-int(digits-1)*dg)/int(digits)),th=std::max(3,h/9);
@@ -3045,7 +3135,7 @@ void drawScore(lv_event_t* e){
     const auto& m=*drawModel;auto p=painter(e);const auto& s=m.page.score;
     if(s.players()>2){drawScoreMany(p,m);return;}
     const auto& rule=s.kind();const auto t=scoreReplay(s);char text[64];
-    snprintf(text,sizeof(text),"%s · %s",rule.name,rule.note);p.text(text,0,0,170,kText);
+    snprintf(text,sizeof(text),"%s · %s",rule.name,rule.note);p.text(text,0,0,162,kText);
     if(rule.points){if(t.winner==ScoreState::kNone)snprintf(text,sizeof(text),"第 %u 局",t.done+1u);else strcpy(text,"已结束");p.text(text,150,0,223,kMuted,LV_TEXT_ALIGN_RIGHT);}
     for(unsigned side=0;side<2;++side){
         const auto& c=kScoreSides[side];const int y=26+int(side)*104;const bool won=t.winner==side;
@@ -3268,7 +3358,7 @@ void renderQuotas(const Model& model){
         setTextColor(quotaValues[n],lv_color_hex(color),0);setBgColor(quotaFills[n],lv_color_hex(color),0);
         setWidth(quotaFills[n],std::max(1,left*192/100));
     }
-    setLabel(dashboardFoot,"确认看对话 · 长按下全部已读");
+    setLabel(dashboardFoot,winCount==3?"":"确认看对话 · 长按下全部已读");  // three windows: the rows reach this line
 }
 void renderDashboard(App app,const Model& model) {
     if(app==App::Codex){renderQuotas(model);return;}
@@ -3545,7 +3635,7 @@ void uiRender(const Runtime& runtime) {
         setLabel(heading,"WiFi 配置");
         for(unsigned i=0;i<=model.wifiSavedCount&&i<unsigned(kRows);++i){
             const bool selected=i==model.wifiRow,current=i&&model.wifiConnected&&!strcmp(model.wifiSaved[i-1],runtime.settings().wifiSsid);
-            setLabel(rowLabels[i],i?model.wifiSaved[i-1]:"添加 WiFi");setLabel(rowValues[i],i?(current?"已连接":""):"手机配网");
+            setLabel(rowLabels[i],i?model.wifiSaved[i-1]:"添加 WiFi");setLabel(rowValues[i],i?(current?brief("列表","已连接"):""):brief("列表","手机配网"));
             setBadge(rowBadges[i],rowIcons[i],i?Badge{LV_SYMBOL_WIFI,current?0x4bffc4u:0x5fd3ffu}:Badge{LV_SYMBOL_PLUS,0xffc861},selected);
             setBgColor(rows[i],lv_color_hex(selected?(model.wifiArmed?kWarn:kAccent):kPanel),0);
             setTextColor(rowLabels[i],lv_color_hex(selected?kBg:kText),0);setTextColor(rowValues[i],lv_color_hex(selected?kBg:kMuted),0);
@@ -3731,9 +3821,15 @@ void uiCapture(const char* name) {
 #endif
     printf("FRAME_BEGIN %s 240 320\n", name);
     capturing = true;
+#ifdef PASSPORT_SIM_ENGLISH
+    if(uiLanguage==Language::English){shownFrame=name;shownCount=0;shownTexts=static_cast<ShownText*>(malloc(sizeof(ShownText)*kShown));lv_obj_update_layout(lv_screen_active());shownWalk(lv_screen_active());}
+#endif
     lv_obj_invalidate(lv_screen_active());
     lv_refr_now(display);
     capturing = false;
+#ifdef PASSPORT_SIM_ENGLISH
+    free(shownTexts);shownTexts=nullptr;
+#endif
     printf("FRAME_END %s\n", name);
 }
 void uiCheck() {

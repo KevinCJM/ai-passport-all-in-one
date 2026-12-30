@@ -116,9 +116,9 @@ void homeUiInit(lv_obj_t* screen){
     // "04:04" is ~140 px in Montserrat 48 (0 and 4 are the widest digits); one line, never wrapped onto the date.
     clockHour=text(root,10,47,150,&lv_font_montserrat_48,green);lv_label_set_long_mode(clockHour,LV_LABEL_LONG_CLIP);
     dateLabel=text(root,12,108,161,LV_FONT_DEFAULT,muted);cityLabel=text(root,33,133,123,LV_FONT_DEFAULT,white);
-    lv_obj_set_width(cityLabel,LV_SIZE_CONTENT);
+    lv_obj_set_width(cityLabel,LV_SIZE_CONTENT);lv_obj_set_style_max_width(cityLabel,125,0);lv_obj_set_height(cityLabel,20);
     // 气象预警: the highest kind in force, on its level's colour, right after the city.
-    warnBadge=text(root,0,133,90,LV_FONT_DEFAULT,bg);lv_obj_set_width(warnBadge,LV_SIZE_CONTENT);lv_obj_set_style_bg_opa(warnBadge,LV_OPA_COVER,0);
+    warnBadge=text(root,0,133,90,LV_FONT_DEFAULT,bg);lv_obj_set_size(warnBadge,LV_SIZE_CONTENT,20);lv_obj_set_style_bg_opa(warnBadge,LV_OPA_COVER,0);
     lv_obj_set_style_radius(warnBadge,4,0);lv_obj_set_style_pad_hor(warnBadge,4,0);lv_obj_add_flag(warnBadge,LV_OBJ_FLAG_HIDDEN);shownLevel=-2;
     conditionLabel=text(root,161,113,73,LV_FONT_DEFAULT,white);lv_label_set_long_mode(conditionLabel,LV_LABEL_LONG_WRAP);lv_obj_set_style_text_align(conditionLabel,LV_TEXT_ALIGN_CENTER,0);
     for(unsigned i=0;i<4;++i){
@@ -150,9 +150,9 @@ void homeUiRender(const Runtime& runtime){
     const int level=w.known&&*w.warning?w.warningLevel:-1;
     if(level!=shownLevel||strcmp(shownWarning,w.warning)){
         shownLevel=level;snprintf(shownWarning,sizeof(shownWarning),"%s",w.warning);
-        if(level>=0){snprintf(buffer,sizeof(buffer),strlen(w.warning)<=6?"%s预警":"%s",w.warning);setText(warnBadge,buffer);
+        if(level>=0){snprintf(buffer,sizeof(buffer),strlen(w.warning)<=6&&uiLanguage==Language::Chinese?"%s预警":"%s",w.warning);setText(warnBadge,buffer);
             lv_obj_set_style_bg_color(warnBadge,lv_color_hex(kWarningColors[level]),0);lv_obj_set_style_text_color(warnBadge,lv_color_hex(level==1||level==2?bg:white),0);
-            lv_obj_update_layout(cityLabel);lv_obj_set_x(warnBadge,33+lv_obj_get_width(cityLabel)+6);lv_obj_remove_flag(warnBadge,LV_OBJ_FLAG_HIDDEN);}
+            lv_obj_update_layout(cityLabel);const int x=33+lv_obj_get_width(cityLabel)+6;lv_obj_set_x(warnBadge,x);lv_obj_set_style_max_width(warnBadge,std::max(24,160-x),0);lv_obj_remove_flag(warnBadge,LV_OBJ_FLAG_HIDDEN);}
         else lv_obj_add_flag(warnBadge,LV_OBJ_FLAG_HIDDEN);
     }
     if(w.known)snprintf(buffer,sizeof(buffer),"%.1f°",w.temperature);else snprintf(buffer,sizeof(buffer),"--°");setText(values[0],buffer);
