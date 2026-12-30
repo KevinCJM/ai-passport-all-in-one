@@ -7,7 +7,7 @@ idf_component_register(SRCS "board.cpp" "codec_memory.cpp" "${LIVE}/main.cpp" "$
 target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_20)
 target_sources(${COMPONENT_LIB} PRIVATE "${LIVE}/menu_service.cpp")
 target_add_binary_data(${COMPONENT_LIB} "${CMAKE_CURRENT_LIST_DIR}/../../../scripts/passport_menu.js" TEXT)
-target_sources(${COMPONENT_LIB} PRIVATE "workbuddy_link.cpp" "tool_tasks.cpp" "wifi_portal.cpp" "native_services.cpp" "macro_services.cpp" "crash_trace.cpp" "nothrow_alloc.cpp" "pcm_playback.cpp" "ble_companion.cpp" "ble_slides.cpp" "${SUITE}/home_ui.cpp" "${SUITE}/status_bar.cpp" "${SUITE}/identity.cpp")
+target_sources(${COMPONENT_LIB} PRIVATE "workbuddy_link.cpp" "recording_wifi.cpp" "tool_tasks.cpp" "wifi_portal.cpp" "native_services.cpp" "macro_services.cpp" "crash_trace.cpp" "nothrow_alloc.cpp" "pcm_playback.cpp" "ble_companion.cpp" "ble_slides.cpp" "${SUITE}/home_ui.cpp" "${SUITE}/status_bar.cpp" "${SUITE}/identity.cpp")
 # NetEase Cloud Music protocol layer, adapted from passport-os (MIT License).
 target_sources(${COMPONENT_LIB} PRIVATE "netease_service.cpp" "netease/netease_api.cc" "netease/netease_json.cc" "netease/netease_lyrics.cc")
 # 喜马拉雅 (own app, independent of 播客): PC-client v3 track page + AES-encrypted MP3_64 CDN link.

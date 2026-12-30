@@ -18,7 +18,7 @@ from passport_recorder import Recorder, WavWriter, list_recordings, recordings_d
 class RecorderTests(TestCase):
     def setUp(self):
         self.tmp = Path(tempfile())
-        patcher = patch.dict(os.environ, {'PASSPORT_DATA_DIR': str(self.tmp)})
+        patcher = patch.dict(os.environ, {'PASSPORT_RECORDING_DIR': str(self.tmp), 'PASSPORT_WIFI_RECORDER': '0'})
         patcher.start()
         self.addCleanup(patcher.stop)
         self.addCleanup(self.cleanup)
@@ -211,6 +211,90 @@ class RecorderTests(TestCase):
         self.assertEqual(service.active, (57, 3))
         service.response({'app': 4, 'generation': 4, 'operation': 'enter', 'request': 2})
         service.recorder.close.assert_called()
+
+
+class WifiRecorderTests(TestCase):
+    def setUp(self):
+        import shutil
+        self.tmp = Path(tempfile())
+        patcher = patch.dict(os.environ, {'PASSPORT_RECORDING_DIR': str(self.tmp), 'PASSPORT_WIFI_RECORDER': '0'})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(lambda: shutil.rmtree(self.tmp, ignore_errors=True))
+        self.calls, self.pushed = [], []
+        self.services = SimpleNamespace(
+            sim=SimpleNamespace(ble=lambda action, **data: (self.calls.append((action, data)) or {'ok': True, 'result': {}})),
+            push=lambda payload, context=None: self.pushed.append(payload),
+            requested_context=(57, 7))
+        self.recorder = Recorder(self.services)
+        self.recorder.context = (57, 7)
+        self.addCleanup(self.recorder.close)
+
+    @staticmethod
+    def packet(kind, sequence, payload=b'', generation=7, session=11):
+        return (struct.pack('<BIIHB', kind, generation, session, sequence, len(payload)) + payload).ljust(176, b'\0')
+
+    def test_recordings_dir_is_relative_to_the_assistant_folder(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('PASSPORT_RECORDING_DIR', None)
+            with patch.object(passport_recorder, 'app_folder', return_value=self.tmp / 'AI Passport Assistant'):
+                folder = recordings_dir()
+        self.assertEqual(folder, self.tmp / 'AI Passport Assistant' / 'recording')
+        self.assertTrue(folder.is_dir())
+        self.assertEqual((folder.parent.name, folder.name), ('AI Passport Assistant', 'recording'))
+
+    def test_wifi_frames_write_one_wav_and_ble_duplicates_are_ignored(self):
+        self.recorder.stats['transport'] = 'WiFi'
+        start = self.packet(1, 0, struct.pack('<IBBB', 16000, 16, 1, 0))
+        self.recorder.wifi_frame(start)
+        self.recorder.wifi_frame(self.packet(5, 1))
+        first = bytes(range(160))
+        second = b'\xaa' * 40
+        self.recorder.wifi_frame(self.packet(2, 2, first))
+        self.recorder.handle({'report': 2, 'hex': self.packet(2, 3, second).hex()})
+        self.recorder.wifi_frame(self.packet(3, 4))
+        files = list(recordings_dir().glob('*.wav'))
+        self.assertEqual(len(files), 1)
+        with wave.open(str(files[0]), 'rb') as wav:
+            self.assertEqual(wav.readframes(wav.getnframes()), first)
+        self.assertEqual(self.pushed[-1]['value'], 'saved')
+
+    def test_wifi_loss_falls_back_to_ble_without_breaking_the_file(self):
+        self.recorder.stats['transport'] = 'WiFi'
+        self.recorder.wifi_frame(self.packet(1, 0, struct.pack('<IBBB', 16000, 16, 1, 0)))
+        self.recorder.wifi_frame(self.packet(2, 1, b'\x01' * 40))
+        self.recorder.wifi_lost()
+        self.assertEqual(self.recorder.stats['transport'], '蓝牙')
+        self.recorder.handle({'report': 2, 'hex': self.packet(2, 2, b'\x02' * 40).hex()})
+        self.recorder.handle({'report': 2, 'hex': self.packet(3, 3).hex()})
+        files = list(recordings_dir().glob('*.wav'))
+        self.assertEqual(len(files), 1)
+        with wave.open(str(files[0]), 'rb') as wav:
+            self.assertEqual(wav.readframes(wav.getnframes()), b'\x01' * 40 + b'\x02' * 40)
+
+    def test_wifi_receiver_unframes_and_notifies_on_disconnect(self):
+        import socket
+        server = socket.socket()
+        server.bind(('127.0.0.1', 0))
+        server.listen(1)
+        port = server.getsockname()[1]
+        frames, lost = [], threading.Event()
+
+        def client():
+            conn, _ = server.accept()
+            try:
+                payload = b''.join(struct.pack('>H', len(p)) + p for p in (self.packet(1, 0), self.packet(2, 1)))
+                conn.sendall(payload)
+            finally:
+                conn.close()
+                server.close()
+
+        threading.Thread(target=client, daemon=True).start()
+        receiver = passport_recorder.WifiReceiver('127.0.0.1', frames.append, lost.set, port=port)
+        self.addCleanup(receiver.close)
+        self.assertTrue(lost.wait(3))
+        self.assertEqual(len(frames), 2)
+        self.assertEqual(frames[1][9:11], b'\x01\x00')
 
 
 def tempfile():

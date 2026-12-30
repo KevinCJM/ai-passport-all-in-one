@@ -3,6 +3,7 @@
 // commands (approve/deny/skip/answer/ask masks). Voice recording is intentionally not implemented on this badge.
 // Protocol matched to the public wb_app.py (release AIWK-WiFi-20261221, https://gitee.com/thomasjade/ai-passport-workbuddy).
 #include "workbuddy_link.hpp"
+#include "recording_wifi.hpp"
 #include "suite.hpp"
 #include "board.hpp"
 #include "cJSON.h"
@@ -809,7 +810,10 @@ bool workbuddyStart() {
     return true;
 }
 
-void workbuddyNetwork(bool up) { link().networkUp.store(up, std::memory_order_release); }
+void workbuddyNetwork(bool up) {
+    link().networkUp.store(up, std::memory_order_release);
+    recordingWifi.network(up);
+}
 
 void workbuddyCommand(const char* op) {
     auto& s = link();

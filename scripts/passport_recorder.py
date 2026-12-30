@@ -3,7 +3,9 @@
 Nothing is recognised and no audio is kept in memory: every ADPCM report from the badge (~19 ms of 16 kHz mono)
 is decoded and appended to the recording file. Recording runs until the badge says stop or the link drops, so the
 only limit is the disk: 16 kHz mono 16-bit WAV takes 32 KB/s, about 115 MB per hour."""
+import json
 import os
+import socket
 import struct
 import sys
 import threading
@@ -11,17 +13,21 @@ import time
 from pathlib import Path
 
 from passport_dictation import adpcm_block
-from passport_paths import user_data
+from passport_paths import app_folder
 
 RECORDER_APP = 57  # App::Recorder in the firmware (apps.hpp)
 SAMPLE_RATE = 16000
 BYTES_PER_SECOND = SAMPLE_RATE * 2
 HEAD = 150  # bytes of text a device line holds
+WIFI_UDP_PORT = 8267  # badge's existing WorkBuddy discovery
+WIFI_TCP_PORT = 8268  # lightweight recording stream, opened only on the 录音机 page
 
 
 def recordings_dir():
-    folder = user_data() / 'recordings'
-    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    """Recordings live in a 'recording' folder right next to the assistant, not hidden in AppData."""
+    override = os.environ.get('PASSPORT_RECORDING_DIR')
+    folder = Path(override) if override else app_folder() / 'recording'
+    folder.mkdir(parents=True, exist_ok=True)
     return folder
 
 
@@ -89,6 +95,85 @@ def remove(name):
     path = safe_recording(name)
     path.unlink()
     return {'removed': name}
+
+
+def discover_badge(timeout=1.0):
+    """Returns the badge's WiFi IP via its UDP 8267 discovery, or None when WiFi is unavailable."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.settimeout(0.25)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    try:
+        sock.sendto(b'{"wb":"discover"}', ('255.255.255.255', WIFI_UDP_PORT))
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            try:
+                data, _ = sock.recvfrom(256)
+            except socket.timeout:
+                continue
+            try:
+                reply = json.loads(data.decode('utf-8', 'ignore'))
+            except ValueError:
+                continue
+            if reply.get('wb') == 'device' and reply.get('ip'):
+                return str(reply['ip'])
+    except OSError:
+        pass
+    finally:
+        sock.close()
+    return None
+
+
+class WifiReceiver:
+    """Reads the badge's length-prefixed 176-byte audio reports from TCP 8268 and feeds them to Recorder."""
+
+    def __init__(self, ip, on_frame, on_disconnect, port=WIFI_TCP_PORT):
+        self.sock = socket.create_connection((ip, port), timeout=1.5)
+        self.sock.settimeout(0.4)
+        self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self.on_frame = on_frame
+        self.on_disconnect = on_disconnect
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+
+    def run(self):
+        buf = bytearray()
+        try:
+            while not self.stop.is_set():
+                try:
+                    chunk = self.sock.recv(4096)
+                except socket.timeout:
+                    continue
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                while len(buf) >= 2:
+                    size = (buf[0] << 8) | buf[1]
+                    if not 1 <= size <= 256:
+                        raise ValueError('invalid WiFi audio frame')
+                    if len(buf) < 2 + size:
+                        break
+                    frame = bytes(buf[2:2 + size])
+                    del buf[:2 + size]
+                    self.on_frame(frame)
+        except (OSError, ValueError):
+            pass
+        finally:
+            if not self.stop.is_set():
+                try:
+                    self.on_disconnect()
+                except Exception:
+                    pass
+            self.close()
+
+    def close(self):
+        self.stop.set()
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+        if self.thread and self.thread is not threading.current_thread():
+            self.thread.join(1)
 
 
 class WavWriter:
@@ -169,6 +254,9 @@ class Recorder:
         self.directory = Path(directory) if directory else None
         self.stop = threading.Event()
         self.thread = None
+        self.wifi = None
+        self.wifi_stop = threading.Event()
+        self.wifi_thread = None
         self.context = None
         self.session = None
         self.expected = None
@@ -178,7 +266,7 @@ class Recorder:
         self.last = None
         self.value = 'ready'
         self.state = '未连接'
-        self.stats = {'state': '未连接', 'transport': 'BLE', 'pcm_bytes': 0, 'sequence_errors': 0, 'sessions': 0,
+        self.stats = {'state': '未连接', 'transport': '蓝牙', 'pcm_bytes': 0, 'sequence_errors': 0, 'sessions': 0,
                       'saved': 0, 'gaps': 0, 'bad_reports': 0, 'last_file': '', 'last_seconds': 0.0,
                       'last_bytes': 0, 'physical_adapter': False}
 
@@ -210,6 +298,54 @@ class Recorder:
         self.value = 'saved' if self.last else 'ready'
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
+        if not wired and os.environ.get('PASSPORT_WIFI_RECORDER', '1') != '0':
+            # WiFi first: discover the badge over UDP 8267 and connect its TCP 8268 audio stream. If that fails
+            # (no shared WiFi, AP isolation, badge model without it), BLE polling above keeps recording.
+            self.wifi_stop = threading.Event()
+            self.wifi_thread = threading.Thread(target=self.wifi_loop, daemon=True)
+            self.wifi_thread.start()
+
+    def wifi_loop(self):
+        while not self.wifi_stop.is_set() and self.services.requested_context == self.context:
+            ip = discover_badge()
+            if ip and not self.wifi_stop.is_set():
+                try:
+                    receiver = WifiReceiver(ip, self.wifi_frame, self.wifi_lost)
+                    if self.wifi_stop.is_set():
+                        receiver.close()
+                        return
+                    self.wifi = receiver
+                    self.stats['transport'] = 'WiFi'
+                    self.stats['wifi_host'] = ip
+                    return
+                except OSError:
+                    pass
+            self.wifi_stop.wait(0.8)
+
+    def wifi_lost(self):
+        self.wifi = None
+        if self.stats['transport'] == 'WiFi':
+            self.stats['transport'] = '蓝牙'
+            self.stats.pop('wifi_host', None)
+            try:
+                self.publish()
+            except Exception:
+                pass
+        if not self.wifi_stop.is_set() and self.services.requested_context == self.context:
+            self.wifi_stop.wait(0.5)
+            if not self.wifi_stop.is_set():
+                self.wifi_thread = threading.Thread(target=self.wifi_loop, daemon=True)
+                self.wifi_thread.start()
+
+    def wifi_frame(self, frame):
+        """A length-prefixed report from TCP 8268; same decoder and state as the BLE reports."""
+        try:
+            self.handle_report(frame, from_wifi=True)
+        except RuntimeError as error:
+            self.fail(error)
+        except (ValueError, struct.error, IndexError, OSError) as error:
+            self.stats['bad_reports'] += 1
+            self.stats['last_error'] = type(error).__name__
 
     def ack(self, kind, session=None):
         self.rpc('voice_ack', kind=kind, generation=self.context[1], session=self.session if session is None else session)
@@ -218,13 +354,14 @@ class Recorder:
         return self.writer.seconds if self.writer is not None else 0.0
 
     def lines(self):
-        transport = 'USB' if self.stats['transport'] == 'USB' else '蓝牙'
+        transport = self.stats['transport']
         if self.writer is not None:
-            return [self.writer.path.name, '已录 ' + duration_text(self.writer.seconds), transport, '原声实时写入电脑']
+            return [self.writer.path.name, '已录 ' + duration_text(self.writer.seconds), transport,
+                    '保存在助手 recording 文件夹']
         if self.last:
             return [self.last['name'], duration_text(self.last['seconds']) + ' · ' + size_text(self.last['bytes']),
-                    transport, '保存在电脑 recordings 文件夹']
-        return ['', '', transport, '确认：开始录音']
+                    transport, '保存在助手 recording 文件夹']
+        return ['', '', transport, '优先 WiFi · 蓝牙备用']
 
     def status(self, value=None, state=None):
         if value is not None:
@@ -283,12 +420,17 @@ class Recorder:
         self.expected = None
 
     def handle(self, event):
-        raw = bytes.fromhex(event['hex'])
         if event['report'] == 0:
             raise RuntimeError('BLE disconnected')
         if event['report'] == 1:
             return  # an older device's key taps: nothing to record
-        if event['report'] != 2 or len(raw) != 176:
+        if event['report'] != 2:
+            raise ValueError('invalid C3 HID audio report')
+        self.handle_report(bytes.fromhex(event['hex']), from_wifi=False)
+
+    def handle_report(self, raw, from_wifi=False):
+        """Decodes one 176-byte report, whether it arrived over WiFi (8268) or BLE notifications."""
+        if len(raw) != 176:
             raise ValueError('invalid C3 HID audio report')
         kind, generation, session, sequence, length = struct.unpack_from('<BIIHB', raw)
         if generation != self.context[1]:
@@ -324,6 +466,8 @@ class Recorder:
             self.stats['gaps'] += 1
         self.expected = (sequence + 1) & 65535
         if kind == 2:
+            if not from_wifi and self.stats['transport'] == 'WiFi':
+                return  # WiFi carries the audio; ignore any late BLE duplicate during a transport switch
             data = raw[12:12 + length]
             if self.encoding:
                 if len(data) < 6:
@@ -374,23 +518,33 @@ class Recorder:
                         self.stats['last_error'] = type(error).__name__
                 self.stop.wait(0.015)
         except Exception as error:
-            self.stats['error'] = str(error)
-            saved = self.finalize()
-            if saved:
-                payload = self.status('saved', '录音已保存（连接中断）')
-                payload['phase'] = 'error'
-            else:
-                payload = self.status('fail', '录音连接异常')
-                payload['phase'] = 'error'
-            try:
-                self.services.push(payload, self.context)
-            except Exception:
-                pass
+            self.fail(error)
         finally:
             self.finalize()
 
+    def fail(self, error):
+        self.stats['error'] = str(error)
+        saved = self.finalize()
+        if saved:
+            payload = self.status('saved', '录音已保存（连接中断）')
+            payload['phase'] = 'error'
+        else:
+            payload = self.status('fail', '录音连接异常')
+            payload['phase'] = 'error'
+        try:
+            self.services.push(payload, self.context)
+        except Exception:
+            pass
+
     def close(self):
         self.stop.set()
+        self.wifi_stop.set()
+        wifi, self.wifi = self.wifi, None
+        if wifi:
+            wifi.close()
+        if self.wifi_thread and self.wifi_thread is not threading.current_thread():
+            self.wifi_thread.join(1)
+        self.wifi_thread = None
         if self.thread and self.thread is not threading.current_thread():
             self.thread.join(5)
         self.thread = None

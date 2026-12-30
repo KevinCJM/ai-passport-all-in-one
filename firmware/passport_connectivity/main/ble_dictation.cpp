@@ -1,5 +1,8 @@
 #include "startup_object.hpp"
 #include "ble_dictation.hpp"
+#ifdef PASSPORT_DEVICE
+#include "recording_wifi.hpp"
+#endif
 #include <algorithm>
 #include <cstring>
 #include "esp_timer.h"
@@ -93,6 +96,14 @@ bool BleDictation::packet(uint8_t type,const uint8_t* payload,size_t size) {
     if(size) memcpy(data+12,payload,size);
     bool accepted=false;
 #ifdef PASSPORT_DEVICE
+    // 录音机 prefers WiFi when the computer is connected on 8268; any send failure falls back to BLE/USB on
+    // the very next report, so a flaky WiFi never ends a meeting. Acknowledge WiFi frames locally so the
+    // state machine does not wait for a GATT write that will not arrive.
+    if(continuous_ && !usb && recordingWifi.send(data,sizeof(data))){
+        if(type==1) acknowledgement_.store(1);
+        if(type==3) acknowledgement_.store(2);
+        ++sequence_; ++sent; return true;
+    }
     if(usb){accepted=usbOutput_(usbContext_,11,data,sizeof(data));if(accepted){++sequence_;++sent;return true;}++dropped;return false;}
     const int64_t until=esp_timer_get_time()+(type==2?30000:250000);
     do{

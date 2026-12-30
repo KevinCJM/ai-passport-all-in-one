@@ -446,7 +446,7 @@ button:hover{border-color:var(--accent)}button.primary{background:var(--accent);
 <label class=row><input type=checkbox id=wbAnswer onchange="wbAction('device-answer',{on:this.checked})"> 允许在胸牌上直接作答审批和提问</label>
 <div class=row><button onclick="wbAction('test-approval')">测试审批页</button><button onclick="wbAction('start')">启动控制台</button><button onclick="wbAction('stop')">停止控制台</button><span id=wbResult class=out></span></div>
 <h3>日志</h3><pre id=wbLogs style="max-height:240px">—</pre></section>
-<section id=recordings><h2>录音机</h2><p class=muted>胸牌「录音机」页把麦克风原声经蓝牙（或 USB）实时写进这台电脑，不经过语音识别：时长只受电脑硬盘限制（约 115 MB/小时），保持蓝牙连接和助手运行即可。文件保存在 <span id=recFolder class=hint></span>。</p>
+<section id=recordings><h2>录音机</h2><p class=muted>胸牌「录音机」页把麦克风原声优先经 WiFi、不可用时自动切蓝牙（或 USB）实时写进这台电脑，不经过语音识别：时长只受电脑硬盘限制（约 115 MB/小时），保持胸牌与电脑同一 WiFi（或蓝牙）并运行助手即可。文件保存在助手目录下的 <span id=recFolder class=hint></span>。</p>
 <div class=row><span id=recNow class=pill>正在检查…</span><button onclick="recOpen()">打开录音文件夹</button><button onclick="recLoad()">刷新</button></div>
 <p class=hint>列表每 3 秒刷新；点文件名可播放或下载 WAV。</p><div id=recList class=rows><span class=hint>还没有录音文件</span></div></section>
 <section id=remote><h2>模拟遥控</h2><p class=muted>点一下等于按一下胸牌上对应的键，长按也一样。</p>
@@ -623,7 +623,7 @@ function recDur(s){s=Math.max(0,Math.round(s));const h=Math.floor(s/3600),m=Math
 function recSize(n){return n>=1073741824?(n/1073741824).toFixed(2)+' GB':n>=1048576?(n/1048576).toFixed(1)+' MB':Math.round(n/1024)+' KB'}
 async function recLoad(){try{const r=await fetch('/api/recordings');const j=await r.json();if(!r.ok)throw new Error(j.error||('HTTP '+r.status));
  const now=$('#recNow'),cur=j.current||{};
- if(cur.active){now.textContent='正在录音 · '+cur.file+' · 已录 '+recDur(cur.seconds)+'（'+recSize(cur.bytes)+'）';now.className='pill bad'}
+ if(cur.active){now.textContent='正在录音（'+(cur.transport||'蓝牙')+'） · '+cur.file+' · 已录 '+recDur(cur.seconds)+'（'+recSize(cur.bytes)+'）';now.className='pill bad'}
  else if(cur.file&&cur.state&&cur.state.indexOf('已保存')>=0){now.textContent='上次录音已保存 · '+cur.file;now.className='pill ok'}
  else{now.textContent=j.files.length?('共 '+j.files.length+' 个录音 · '+recDur(j.files.reduce((a,f)=>a+f.seconds,0))):'还没有录音';now.className='pill ok'}
  if(j.folder)$('#recFolder').textContent=j.folder;

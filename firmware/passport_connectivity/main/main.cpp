@@ -14,6 +14,7 @@
 #include "ble_companion.hpp"
 #include "ble_slides.hpp"
 #include "workbuddy_link.hpp"
+#include "recording_wifi.hpp"
 #include "esp_sleep.h"
 #endif
 #include "esp_app_desc.h"
@@ -1363,6 +1364,7 @@ extern "C" void app_main() {
         if(closePortalAt&&esp_timer_get_time()>closePortalAt){setAp(false);if(runtime.active()==App::Settings&&runtime.model.settingsPage==SettingsPage::Wifi)runtime.key(Key::Back,esp_timer_get_time()/1000000);dirty=true;}
         runtime.model.wifiConnected=station;runtime.model.wifiSetup=board::provisioning();runtime.model.pppConnected=pppLink.up();
         {const bool up=station&&wifiInitialized;if(up!=wbUp){wbUp=up;workbuddyNetwork(up);dirty=true;}}
+        recordingWifi.setState(runtime.active()==App::Recorder && station);
         board::pollBattery();const auto battery=board::battery();
         if(runtime.model.batteryKnown!=battery.known||runtime.model.batteryPercent!=battery.percent){runtime.model.batteryKnown=battery.known;runtime.model.batteryPercent=battery.percent;dirty=true;}
         static int64_t signalAt=0;

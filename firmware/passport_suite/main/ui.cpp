@@ -2717,11 +2717,11 @@ void drawRecorder(lv_event_t* e){
         if(*end)end=lineEnd(s,207-lv_font_get_glyph_width(LV_FONT_DEFAULT,0x2026,0));
         fitText(text,sizeof(text)-3,s,end-s);if(*end)strcat(text,"…");
         p.text(text,8,202,215,kText);
-        p.text(*m.liveLines[3]?m.liveLines[3]:"保存在电脑 recordings 文件夹",8,228,215,kMuted);
+        p.text(*m.liveLines[3]?m.liveLines[3]:"保存在助手 recording 文件夹",8,228,215,kMuted);
     } else {
         p.text("还没有录音",0,194,223,kMuted,LV_TEXT_ALIGN_CENTER);
-        p.text("录音经蓝牙实时存到电脑",0,216,223,0x5f7f94,LV_TEXT_ALIGN_CENTER);
-        p.text("保持电脑助手运行与蓝牙连接",0,234,223,0x5f7f94,LV_TEXT_ALIGN_CENTER);
+        p.text("优先 WiFi，未连则用蓝牙",0,216,223,0x5f7f94,LV_TEXT_ALIGN_CENTER);
+        p.text("保持电脑助手运行与连接",0,234,223,0x5f7f94,LV_TEXT_ALIGN_CENTER);
     }
 }
 void initRecorder(lv_obj_t* screen){

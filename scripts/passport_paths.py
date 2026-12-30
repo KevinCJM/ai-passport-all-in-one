@@ -11,6 +11,11 @@ ROOT = Path(__file__).resolve().parents[1]
 RESOURCES = Path(getattr(sys, '_MEIPASS', ROOT))
 
 
+def app_folder():
+    """The folder that holds the running assistant (next to the exe when packaged, repo root in development)."""
+    return Path(sys.executable).resolve().parent if PACKAGED else ROOT
+
+
 def private_folder(path):
     """Creates a folder for this user only. Windows: with the default mode, inheriting AppData's access list (this user,
     SYSTEM, administrators); Python turns 0o700 there into a list without the user, so what the assistant once made
