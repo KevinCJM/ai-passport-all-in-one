@@ -196,7 +196,7 @@ void dropClient(const char* note) {
         v.online = false;
         v.failed = note && *note;
         copyText(v.note, note ? note : "");
-        v.view = 1;
+        v.view = 2;
         v.count = 0;
         v.approvalId = 0;
         v.askId = 0;
@@ -346,8 +346,8 @@ void handleStatusList(const cJSON* root) {
             copyText(s.runningName, runName);
             copyText(s.runningModel, runModel);
             const uint8_t view = s.view.view;
-            if (view != 3 && view != 4) {
-                editView([](WbView& w) { w.view = 2; w.elapsed = 0; });
+            if (view != 4 && view != 5) {
+                editView([](WbView& w) { w.view = 3; w.elapsed = 0; });
                 raiseAttention(2);
             }
         }
@@ -368,7 +368,7 @@ void handleApproval(const cJSON* root) {
     s.approvalAt = nowMs();
     s.lastApprovalElapsed = -1;
     editView([&](WbView& v) {
-        v.view = 3;
+        v.view = 4;
         v.approvalId = id;
         v.elapsed = 0;
         copyText(v.tool, tool);
@@ -411,7 +411,7 @@ void handleAsk(const cJSON* root) {
         v.multi = jtrue(root, "multi") ? 1 : 0;
         v.note[0] = 0;
         v.failed = false;
-        if (!approvalShowing) v.view = 4;  // keep a pending approval on screen; it outranks a question
+        if (!approvalShowing) v.view = 5;  // keep a pending approval on screen; it outranks a question
     });
     if (!approvalShowing && isNew) raiseAttention(1);
 }
@@ -427,7 +427,7 @@ void handleAskEnd(const cJSON* root) {
             v.askId = 0;
             v.optCount = 0;
             v.elapsed = 0;
-            if (v.view == 4) v.view = approval ? 3 : 1;
+            if (v.view == 5) v.view = approval ? 4 : 2;
         });
     }
 }
@@ -457,14 +457,31 @@ void handleMsg(const cJSON* root) {
 }
 
 void handleCredit(const cJSON* root) {
-    double remain = jnum(root, "remain", 0), total = jnum(root, "total", 0);
-    if (!(remain >= 0)) remain = 0;
-    if (!(total >= 0)) total = 0;
-    remain = std::min(remain, 1e9);
-    total = std::min(total, 1e9);
+    auto clean = [](double x) { return std::min(x >= 0 ? x : 0.0, 1e9); };
+    const double remain = clean(jnum(root, "remain", 0)), total = clean(jnum(root, "total", 0));
+    // Newer consoles split the balance into plan credits and platform reward credits; old consoles
+    // only send remain/total, so fall back to putting the whole balance in the plan part.
+    const bool split = cJSON_IsNumber(cJSON_GetObjectItem(root, "base_remain"));
+    const double baseRemain = clean(jnum(root, "base_remain", remain));
+    const double baseTotal = clean(jnum(root, "base_total", total));
+    const double bonusRemain = clean(jnum(root, "bonus_remain", 0));
+    const double bonusTotal = clean(jnum(root, "bonus_total", 0));
+    const double expireAmount = clean(jnum(root, "expire_amount", 0));
+    const int expireDays = static_cast<int>(std::clamp(jnum(root, "expire_days", -1), -1.0, 3650.0));
+    char expireTime[sizeof(WbView::expireTime)]{}, expireLabel[sizeof(WbView::expireLabel)]{};
+    copyText(expireTime, jstr(root, "expire_time"));
+    copyText(expireLabel, jstr(root, "expire_label"));
     editView([&](WbView& v) {
         v.remain = static_cast<float>(remain);
         v.total = static_cast<float>(total);
+        v.baseRemain = static_cast<float>(split ? baseRemain : remain);
+        v.baseTotal = static_cast<float>(split ? baseTotal : total);
+        v.bonusRemain = static_cast<float>(split ? bonusRemain : 0);
+        v.bonusTotal = static_cast<float>(split ? bonusTotal : 0);
+        v.expireAmount = static_cast<float>(expireAmount);
+        v.expireDays = static_cast<int16_t>(expireDays);
+        copyText(v.expireTime, expireTime);
+        copyText(v.expireLabel, expireLabel);
         v.creditKnown = true;
     });
 }
@@ -480,22 +497,22 @@ void handleCommand(const char* op) {
         s.pageActive = false;
         if (!s.approvalId && !s.askId) {
             editView([](WbView& v) {
-                if (v.view > 2) v.view = 1;
+                if (v.view > 3) v.view = 2;
             });
         }
         return;
     }
     if (!strncmp(op, "page:", 5)) {
         const int page = std::atoi(op + 5);
-        if (page >= 0 && page <= 2) {
+        if (page >= 0 && page <= 3) {
             editView([&](WbView& v) {
-                if (v.view <= 2) v.view = static_cast<uint8_t>(page);
+                if (v.view <= 3) v.view = static_cast<uint8_t>(page);
             });
         }
         return;
     }
     if (!strcmp(op, "approve") || !strcmp(op, "deny")) {
-        if (s.approvalId && s.view.view == 3) {
+        if (s.approvalId && s.view.view == 4) {
             const bool allow = !strcmp(op, "approve");
             const int32_t id = s.approvalId;
             sendKeyFrame(allow ? "ok" : "down", id);
@@ -506,13 +523,13 @@ void handleCommand(const char* op) {
             editView([&](WbView& v) {
                 v.approvalId = 0;
                 v.elapsed = 0;
-                v.view = ask ? 4 : 1;
+                v.view = ask ? 5 : 2;
             });
         }
         return;
     }
     if (!strcmp(op, "skip")) {
-        if (s.askId && s.view.view == 4) {
+        if (s.askId && s.view.view == 5) {
             const int32_t id = s.askId;
             sendKeyFrame("skip", id);
             s.askId = 0;
@@ -522,13 +539,13 @@ void handleCommand(const char* op) {
                 v.askId = 0;
                 v.optCount = 0;
                 v.elapsed = 0;
-                v.view = approval ? 3 : 1;
+                v.view = approval ? 4 : 2;
             });
         }
         return;
     }
     if (!strncmp(op, "answer:", 7)) {
-        if (s.askId && s.view.view == 4) {
+        if (s.askId && s.view.view == 5) {
             const int index = std::atoi(op + 7);
             char line[96];
             const int n = snprintf(line, sizeof(line), "{\"type\":\"ask_answer\",\"id\":%ld,\"index\":%d}\n",
@@ -541,14 +558,14 @@ void handleCommand(const char* op) {
                 v.askId = 0;
                 v.optCount = 0;
                 v.elapsed = 0;
-                v.view = approval ? 3 : 1;
+                v.view = approval ? 4 : 2;
             });
         }
         return;
     }
     if (!strncmp(op, "mask:", 5)) {
         const unsigned mask = static_cast<unsigned>(strtoul(op + 5, nullptr, 10));
-        if (s.askId && s.view.view == 4 && s.view.multi && mask) {
+        if (s.askId && s.view.view == 5 && s.view.multi && mask) {
             char line[96];
             const int n = snprintf(line, sizeof(line), "{\"type\":\"ask_answer\",\"id\":%ld,\"mask\":%u}\n",
                                    static_cast<long>(s.askId), mask);
@@ -560,7 +577,7 @@ void handleCommand(const char* op) {
                 v.askId = 0;
                 v.optCount = 0;
                 v.elapsed = 0;
-                v.view = approval ? 3 : 1;
+                v.view = approval ? 4 : 2;
             });
         }
         return;
@@ -647,7 +664,7 @@ void readClient() {
 
 void tickTimers(int64_t now) {
     auto& s = link();
-    if (s.approvalId && s.view.view == 3) {
+    if (s.approvalId && s.view.view == 4) {
         const int32_t elapsed = static_cast<int32_t>((now - s.approvalAt) / 1000);
         if (elapsed != s.lastApprovalElapsed) {
             s.lastApprovalElapsed = elapsed;
@@ -665,11 +682,11 @@ void tickTimers(int64_t now) {
                 v.elapsed = 0;
                 copyText(v.note, "审批超时 · 自动放行");
                 v.failed = false;
-                v.view = ask ? 4 : 1;
+                v.view = ask ? 5 : 2;
             });
         }
     }
-    if (s.askId && s.view.view == 4) {
+    if (s.askId && s.view.view == 5) {
         const int32_t elapsed = static_cast<int32_t>((now - s.askAt) / 1000);
         if (elapsed != s.lastAskElapsed) {
             s.lastAskElapsed = elapsed;
@@ -685,7 +702,7 @@ void tickTimers(int64_t now) {
                 v.elapsed = 0;
                 copyText(v.note, "提问已超时");
                 v.failed = false;
-                v.view = approval ? 3 : 1;
+                v.view = approval ? 4 : 2;
             });
         }
     }

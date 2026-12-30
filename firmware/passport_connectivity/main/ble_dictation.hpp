@@ -17,6 +17,7 @@ class BleDictation {
     uint32_t generation_{}, session_{};
     uint16_t sequence_{}, keyboardHandle_{}, audioHandle_{};
     int64_t deadline_{};
+    bool continuous_{};  // 录音机: no 60 s cap; the deadline rolls forward while recording
     static constexpr int64_t kLongest=60000000;  // µs: a longer recording ends on its own, as Confirm would
 #ifdef PASSPORT_DEVICE
     ImaState ima_{};int16_t pendingPcm_[310]{};size_t pendingSamples_{};
@@ -41,7 +42,8 @@ public:
     void secured(bool value) { secure_=value; }
     void disconnected();
     void subscribed(uint16_t handle,bool enabled);
-    int toggle(uint32_t generation);
+    // continuous: 录音机 keeps sending until Confirm again (no 60 s limit); false is 语音输入's one utterance.
+    int toggle(uint32_t generation,bool continuous=false);
     // A key on the computer between phrases (report 7): Return, or deleting the line the cursor is on.
     enum Key : uint8_t { Return=1, ClearLine=2 };
     int key(uint32_t generation,Key key);

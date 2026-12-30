@@ -116,6 +116,8 @@ inline const char* keyHint(App app,SettingsPage page,bool focusRunning,bool pair
     // tab: 0 ready, 1 listening, 2 recognising.
     // 语音输入; alt: a computer conversation.
     if(app==App::Dictation){static const char* const hints[]{"确认：说话  |  上：回车  |  下：删除整行  |  长按确认：返回","确认：结束并输入  |  长按确认：放弃","正在识别，请稍候"};return hints[tab%3];}
+    // 录音机: tab 1 recording (Confirm stops and saves), 0 idle; Back (long Confirm) also saves.
+    if(app==App::Recorder){static const char* const hints[]{"确认：开始录音  |  长按确认：返回","确认：停止并保存  |  长按确认：返回并保存","正在保存，请稍候"};return hints[tab%3];}
     // alt: 选台 is open, tab 1 the stations, 2 the regions.
     if(app==App::Radio&&alt)return tab==2?"上下：选择  |  确认：看这个地区的电台  |  长按确认：回电台列表":"上下：选择  |  确认：播放/换地区  |  长按确认：回播放器";
     if(app==App::Radio)return "上下：音量  |  长按上：选台  |  长按下：定时关闭  |  确认：播放/停止  |  长按确认：返回";

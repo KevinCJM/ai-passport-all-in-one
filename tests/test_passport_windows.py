@@ -131,6 +131,23 @@ class SerialTest(unittest.TestCase):
             finally:
                 radio.loop.call_soon_threadsafe(radio.loop.stop); radio.thread.join(2)
 
+    def test_windows_rssi_uses_badge_rpc_with_api_token(self):
+        import passport_device
+        from types import SimpleNamespace
+        calls = []
+        async def fake_request(client, identity, token, path, data=None):
+            calls.append((identity, token, path, data))
+            return {'rssi': -47}
+        radio = passport_device.Radio('4C:11:AE:31:B9:FF', 'secret-token')
+        radio.client = SimpleNamespace(is_connected=True)
+        try:
+            with patch.object(passport_device, 'ble_request', fake_request):
+                self.assertEqual(radio.rpc('rssi'), {'ok': True, 'result': {'rssi': -47}})
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][1:], ('secret-token', '/rssi', None))
+        finally:
+            radio.loop.call_soon_threadsafe(radio.loop.stop); radio.thread.join(2)
+
     def test_gateway_command(self):
         from passport_computer_link import start_gateway
         with patch('passport_computer_link.subprocess.Popen') as popen:

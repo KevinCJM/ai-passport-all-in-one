@@ -51,8 +51,9 @@ MAC_STALE_HINT='蓝牙配对已失效：请在「系统设置 › 蓝牙」里�
 def mac_stale_bond(error):return sys.platform=='darwin' and any(m in str(error).lower() for m in MAC_STALE_MARKS)
 
 class Radio:
- def __init__(self,mac):
-  self.loop=asyncio.new_event_loop();self.client=None;self.device=None;self.events=collections.deque(maxlen=1024);self.lock=threading.Lock();self.dropped=0
+ def __init__(self,mac,token=''):
+  self.loop=asyncio.new_event_loop();self.client=None;self.device=None;self.token=token
+  self.events=collections.deque(maxlen=1024);self.lock=threading.Lock();self.dropped=0
   self.expected='AI-Passport-'+mac.replace(':','').upper()
   self.rpc_lock=asyncio.Lock();self.connect_lock=asyncio.Lock();self.sequence=0;self.repaired=False;self.stale_bond=False
   self.thread=threading.Thread(target=self.loop.run_forever,daemon=True);self.thread.start()
@@ -141,11 +142,21 @@ class Radio:
      self.client=client;self.repaired=self.stale_bond=False
     return {'ok':True,'result':{'connected':self.client.is_connected}}
   if action=='rssi':
-   # 离座锁屏: the connected badge's signal (CoreBluetooth readRSSI), None while the link is down.
+   # 离座锁屏: the badge measures its own BLE link RSSI. bleak 3's WinRT backend has no get_rssi(),
+   # so Windows must ask the badge (/rssi); on a Mac with older firmware fall back to CoreBluetooth readRSSI.
    if not connected:return {'ok':True,'result':{'rssi':None}}
    try:
-    async with asyncio.timeout(2):return {'ok':True,'result':{'rssi':int(await self.client.get_rssi())}}
-   except Exception:return {'ok':True,'result':{'rssi':None}}
+    async with self.rpc_lock,asyncio.timeout(3):
+     self.sequence=self.sequence%0xffffffff+1
+     reply=await ble_request(self.client,self.sequence,self.token,'/rssi')
+    value=int(reply.get('rssi') or 0)
+    if value:return {'ok':True,'result':{'rssi':value}}
+   except Exception:pass
+   if sys.platform=='darwin':
+    try:
+     async with asyncio.timeout(2):return {'ok':True,'result':{'rssi':int(await self.client.get_rssi())}}
+    except Exception:pass
+   return {'ok':True,'result':{'rssi':None}}
   if action=='pair':
    await self.client.read_gatt_char(KEY);return {'ok':True,'result':{'encrypted_characteristic_read':True}}
   if action=='voice_subscribe':
@@ -175,7 +186,7 @@ class Device:
   try:self.initialize()
   except Exception:self.close();raise
  def initialize(self):
-  self.radio=Radio(self.config['mac'])
+  self.radio=Radio(self.config['mac'],self.token)
   if self.gateway is not None:self.transport='usb'
   self.state={'app':0,'generation':0,'command_id':0,'ble_stack':False,'transport':'none'}
   self.services=Services(self);self.thread=threading.Thread(target=self.poll,daemon=True);self.thread.start()
@@ -186,7 +197,7 @@ class Device:
   desired='usb' if own else 'ble'
   if len(own)>1:raise ConnectionError('paired USB identity is ambiguous')
   if desired!=self.transport:
-   self.services.dictation_ble.close();self.usb_reports.close()
+   self.services.dictation_ble.close();self.services.recorder.close();self.usb_reports.close()
    if self.gateway:
     self.gateway.terminate()
     try:self.gateway.wait(3)
@@ -375,7 +386,7 @@ button:hover{border-color:var(--accent)}button.primary{background:var(--accent);
 <main>
 <header><h1>AI Passport 设置</h1><span id=conn class=pill>正在检查连接…</span></header>
 <p class=lead>胸牌的设置保存在胸牌里，胸牌通过 USB 或蓝牙连着这台电脑时才能读取和保存。</p>
-<nav><a href="#assistant" class=assistant hidden>电脑助手</a><a href="#menu">菜单</a><a href="#status">状态牌</a><a href="#countdown">倒数日</a><a href="#qr">二维码</a><a href="#mac">打开电脑程序</a><a href="#book">电子书</a><a href="#ximalaya">喜马拉雅</a><a href="#workbuddy">WorkBuddy</a><a href="#remote">模拟遥控</a><a href="#diag">诊断</a></nav>
+<nav><a href="#assistant" class=assistant hidden>电脑助手</a><a href="#menu">菜单</a><a href="#status">状态牌</a><a href="#countdown">倒数日</a><a href="#qr">二维码</a><a href="#mac">打开电脑程序</a><a href="#book">电子书</a><a href="#ximalaya">喜马拉雅</a><a href="#workbuddy">WorkBuddy</a><a href="#recordings">录音机</a><a href="#remote">模拟遥控</a><a href="#diag">诊断</a></nav>
 
 <section id=assistant class=assistant hidden><h2>电脑助手</h2>
 <div class=row><span id=aStatus class=pill>正在检查…</span></div><p id=aMessage class=hint></p><div id=aCode class=code hidden></div>
@@ -435,6 +446,9 @@ button:hover{border-color:var(--accent)}button.primary{background:var(--accent);
 <label class=row><input type=checkbox id=wbAnswer onchange="wbAction('device-answer',{on:this.checked})"> 允许在胸牌上直接作答审批和提问</label>
 <div class=row><button onclick="wbAction('test-approval')">测试审批页</button><button onclick="wbAction('start')">启动控制台</button><button onclick="wbAction('stop')">停止控制台</button><span id=wbResult class=out></span></div>
 <h3>日志</h3><pre id=wbLogs style="max-height:240px">—</pre></section>
+<section id=recordings><h2>录音机</h2><p class=muted>胸牌「录音机」页把麦克风原声经蓝牙（或 USB）实时写进这台电脑，不经过语音识别：时长只受电脑硬盘限制（约 115 MB/小时），保持蓝牙连接和助手运行即可。文件保存在 <span id=recFolder class=hint></span>。</p>
+<div class=row><span id=recNow class=pill>正在检查…</span><button onclick="recOpen()">打开录音文件夹</button><button onclick="recLoad()">刷新</button></div>
+<p class=hint>列表每 3 秒刷新；点文件名可播放或下载 WAV。</p><div id=recList class=rows><span class=hint>还没有录音文件</span></div></section>
 <section id=remote><h2>模拟遥控</h2><p class=muted>点一下等于按一下胸牌上对应的键，长按也一样。</p>
 <div class="row remote"><button onclick="act('up')">上</button><button onclick="act('down')">下</button><button onclick="act('ok')">确认</button><button onclick="act('ap_on')">长按上</button><button onclick="act('settings')">长按下</button><button onclick="act('back')">长按确认</button><span id=actResult class=out></span></div></section>
 <section id=diag><h2>诊断</h2><p class=muted>助手和胸牌之间的连接状态，每 2 秒刷新。遇到问题时复制下来发给开发者。</p>
@@ -604,11 +618,38 @@ wbRefresh();setInterval(wbRefresh,2000);
 // until loading settles or the user scrolls.
 const target=location.hash&&document.getElementById(location.hash.slice(1));
 if(target){const follow=new ResizeObserver(()=>target.scrollIntoView());follow.observe(document.body);const stop=()=>follow.disconnect();setTimeout(stop,6000);for(const e of ['wheel','touchstart','keydown','mousedown'])addEventListener(e,stop,{once:true})}
+// 录音机: the badge's audio saved by the Assistant; lists saved WAV files and the recording under way.
+function recDur(s){s=Math.max(0,Math.round(s));const h=Math.floor(s/3600),m=Math.floor(s/60)%60,x=s%60;return (h?h+':':'')+String(m).padStart(2,'0')+':'+String(x).padStart(2,'0')}
+function recSize(n){return n>=1073741824?(n/1073741824).toFixed(2)+' GB':n>=1048576?(n/1048576).toFixed(1)+' MB':Math.round(n/1024)+' KB'}
+async function recLoad(){try{const r=await fetch('/api/recordings');const j=await r.json();if(!r.ok)throw new Error(j.error||('HTTP '+r.status));
+ const now=$('#recNow'),cur=j.current||{};
+ if(cur.active){now.textContent='正在录音 · '+cur.file+' · 已录 '+recDur(cur.seconds)+'（'+recSize(cur.bytes)+'）';now.className='pill bad'}
+ else if(cur.file&&cur.state&&cur.state.indexOf('已保存')>=0){now.textContent='上次录音已保存 · '+cur.file;now.className='pill ok'}
+ else{now.textContent=j.files.length?('共 '+j.files.length+' 个录音 · '+recDur(j.files.reduce((a,f)=>a+f.seconds,0))):'还没有录音';now.className='pill ok'}
+ if(j.folder)$('#recFolder').textContent=j.folder;
+ const box=$('#recList');box.replaceChildren();
+ for(const f of j.files){const row=document.createElement('div');row.className='row';
+  const a=document.createElement('a');a.href='/api/recordings/file?name='+encodeURIComponent(f.name);a.target='_blank';a.rel='noopener';a.textContent=f.name;a.style.color='var(--accent)';a.style.fontWeight='600';
+  const meta=document.createElement('span');meta.className='hint';meta.textContent=recDur(f.seconds)+' · '+recSize(f.bytes)+' · '+new Date(f.at*1000).toLocaleString();
+  const del=document.createElement('button');del.textContent='删除';del.onclick=()=>recDelete(f.name);
+  row.append(a,meta,del);box.append(row)}
+ if(!j.files.length)box.innerHTML='<span class=hint>还没有录音文件</span>'}catch(e){const now=$('#recNow');now.textContent='读取失败：'+e.message;now.className='pill bad'}}
+async function recOpen(){try{await post('/api/recordings',{action:'open'})}catch(e){alert('打开失败：'+e.message)}}
+async function recDelete(name){if(!confirm('删除 '+name+' ？删除后不能恢复。'))return;try{await post('/api/recordings',{action:'delete',name})}catch(e){alert('删除失败：'+e.message)}recLoad()}
+recLoad();setInterval(recLoad,3000);
 </script></html>'''
 class Handler(BaseHTTPRequestHandler):
  def log_message(self,*args):pass
  def send(self,code,data,kind='application/json'):
   raw=data.encode() if isinstance(data,str) else json.dumps(data,ensure_ascii=False).encode();self.send_response(code);self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(raw)));self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(raw)
+ def send_file(self,path,kind,name):
+  size=path.stat().st_size;self.send_response(200);self.send_header('Content-Type',kind);self.send_header('Content-Length',str(size));self.send_header('Content-Disposition',"inline; filename*=UTF-8''"+urllib.parse.quote(name));self.send_header('Cache-Control','no-store');self.end_headers()
+  with open(path,'rb') as source:
+   while True:
+    chunk=source.read(262144)
+    if not chunk:break
+    try:self.wfile.write(chunk)
+    except (BrokenPipeError,ConnectionResetError):break
  def do_GET(self):
   try:
    if self.headers.get('Host')!='127.0.0.1:%d'%UI_PORT:return self.send(403,{'error':'host'})
@@ -625,6 +666,20 @@ class Handler(BaseHTTPRequestHandler):
    if self.path=='/api/ximalaya/account':
     import passport_ximalaya
     return self.send(200,passport_ximalaya.account())
+   if self.path=='/api/recordings':
+    import passport_recorder
+    folder=passport_recorder.recordings_dir();current=None
+    if DEVICE is not None:
+     rec=getattr(DEVICE.services,'recorder',None)
+     if rec is not None:current={'active':rec.writer is not None,'file':rec.writer.path.name if rec.writer else (rec.last['name'] if rec.last else ''),'seconds':round(rec.current_seconds(),1),'bytes':rec.writer.data_bytes if rec.writer else 0,'state':rec.state,'transport':rec.stats.get('transport','BLE')}
+    return self.send(200,{'folder':str(folder),'current':current,'files':passport_recorder.list_recordings(folder)})
+   if self.path.startswith('/api/recordings/file?'):
+    import passport_recorder
+    name=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('name',[''])[0]
+    try:path=passport_recorder.safe_recording(name)
+    except ValueError:return self.send(400,{'error':'name'})
+    except FileNotFoundError:return self.send(404,{'error':'not found'})
+    return self.send_file(path,'audio/wav',name)
    if DEVICE is None:return self.send(503,{'error':'胸牌未连接'})
    if self.path=='/api/menu' or self.path in {f'/api/menu/catalog?group={i}' for i in range(6)}:return self.send(200,DEVICE.request(self.path[4:]))
    if self.path=='/api/state':return self.send(200,DEVICE.snapshot())
@@ -665,6 +720,14 @@ class Handler(BaseHTTPRequestHandler):
    size=int(self.headers.get('Content-Length','0'))
    if size<=0 or size>16384:raise ValueError('invalid size')
    data=json.loads(self.rfile.read(size))
+   if self.path=='/api/recordings':
+    import passport_recorder
+    try:
+     action=data.get('action')
+     if action=='open':return self.send(200,passport_recorder.open_folder())
+     if action=='delete':return self.send(200,passport_recorder.remove(data.get('name')))
+     raise ValueError('unknown action')
+    except (OSError,ValueError) as error:return self.send(400,{'error':str(error) or type(error).__name__})
    if self.path=='/api/assistant' and ASSISTANT:return self.send(200,ASSISTANT.web_action(data))
    if self.path=='/api/workbuddy':
     if not ASSISTANT:return self.send(503,{'error':'助手未启动'})

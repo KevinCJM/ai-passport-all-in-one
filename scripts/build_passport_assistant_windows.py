@@ -60,12 +60,20 @@ def main():
     if DIST.exists():shutil.rmtree(DIST)
     hashes={p.name:sha(p) for p in (ROOT/'scripts').glob('*') if p.suffix in ('.py','.cpp','.js')}
     (WORK/'source-hashes.json').write_text(json.dumps(hashes,indent=2)+'\n')
+    # Pillow 13 + PyInstaller 6.22 disagree on automatic PNG→ICO conversion; convert explicitly first.
+    from PIL import Image
+    icon=WORK/'assistant_icon.ico'
+    Image.open(ROOT/'scripts/assets/assistant_icon.png').save(icon,format='ICO')
+    # Pillow may live in the user site-packages, which PYTHONNOUSERSITE=1 hides from PyInstaller.
+    pil_root=str(Path(Image.__file__).resolve().parents[1])
     command=[sys.executable,'-m','PyInstaller','--noconfirm','--windowed','--onedir','--name',NAME,
-             '--icon',ROOT/'scripts/assets/assistant_icon.png','--python-option','X utf8',  # files and pipes are UTF-8, not GBK
-             '--distpath',WORK/'dist','--workpath',WORK/'pyinstaller','--specpath',WORK,
+             '--icon',icon,'--python-option','X utf8',  # files and pipes are UTF-8, not GBK
+             '--paths',pil_root,
+             '--distpath',WORK/f'dist-{VERSION}-r3','--workpath',WORK/f'pyinstaller-{VERSION}-r3','--specpath',WORK,
              '--hidden-import','bleak.backends.winrt.client','--hidden-import','bleak.backends.winrt.scanner','--hidden-import','bleak.backends.winrt.adapter',
              '--hidden-import','pystray._win32','--hidden-import','sounddevice','--hidden-import','websockets.sync.client',
              '--hidden-import','passport_workbuddy_bridge','--hidden-import','passport_workbuddy',
+             '--hidden-import','PIL','--collect-submodules','PIL',
              '--hidden-import','wb_credential','--hidden-import','wb_wininject',
              '--collect-all','_sounddevice_data','--add-data',f'{WORK/"source-hashes.json"};.',
              '--add-data',f'{notices()};licenses','--add-data',f'{ROOT/"scripts/passport_menu.js"};.','--add-data',f'{ROOT/"scripts/passport_i18n.js"};.','--add-data',f'{ROOT/"scripts/passport_i18n.json"};.',
@@ -73,7 +81,7 @@ def main():
     for file in helpers:command.extend(['--add-binary',f'{file};helpers'])
     command.append(ROOT/'scripts/passport_assistant.py')
     run(command,cwd=ROOT,env=dict(os.environ,PYINSTALLER_CONFIG_DIR=str(WORK/'cache'),PYTHONNOUSERSITE='1'))
-    app=WORK/'dist'/NAME
+    app=WORK/f'dist-{VERSION}-r3'/NAME
     # The packaged app checks its own imports, the Opus encoder and the PPP gateway, opening no device.
     with tempfile.TemporaryDirectory() as data:
         report=Path(data)/'self-test.json'

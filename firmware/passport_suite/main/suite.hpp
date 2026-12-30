@@ -52,15 +52,17 @@ struct XimalayaView {
     uint32_t pos{}, dur{};
 };
 // WorkBuddy 伴生控制台 (workbuddy_link): status/credit/approval/ask pushed by the official wb_app over TCP 8266
-// (UDP 8267 discovery). Views: 0 积分额度, 1 会话列表, 2 任务运行, 3 危险审批, 4 设备作答.
+// (UDP 8267 discovery). Views: 0 总积分与套餐基础, 1 最近过期, 2 会话列表, 3 任务运行, 4 危险审批, 5 设备作答.
 struct WbTask { char state[12]; char name[64]; char model[24]; char msg[64]; float credit; };
 struct WbView {
     static constexpr unsigned kTasks = 3, kOpts = 6;
     std::array<WbTask, kTasks> tasks{};
     char tool[32]{}, hint[256]{}, text[128]{}, note[64]{}, status[24]{};
     char opts[kOpts][32]{};
-    float remain{}, total{};
+    char expireTime[20]{}, expireLabel[24]{};
+    float remain{}, total{}, baseRemain{}, baseTotal{}, bonusRemain{}, bonusTotal{}, expireAmount{};
     int32_t approvalId{}, askId{}, elapsed{};
+    int16_t expireDays{-1};
     uint8_t count{}, view{}, optCount{}, ans{}, multi{}, battery{};
     bool creditKnown{}, online{}, failed{};
 };

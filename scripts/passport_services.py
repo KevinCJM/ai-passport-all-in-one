@@ -21,6 +21,7 @@ import psutil
 from passport_audio import AudioBridge,MediaPlayer
 from passport_xiaozhi import XiaoZhi
 from passport_dictation import BluetoothDictation,paste
+from passport_recorder import Recorder,RECORDER_APP
 from passport_guard import Guard
 from passport_ledger import Ledger
 from passport_health import Health
@@ -58,6 +59,7 @@ class Services:
         self.audio=AudioBridge(); self.cloud=None; self.media=MediaPlayer(self.audio,HTTP); self.current_request=None
         self.requested_context=None
         self.dictation_ble=BluetoothDictation(self)
+        self.recorder=Recorder(self)
         self.guard=None;self.guard_context=None
         self.ledger=Ledger(user_data()/'记账.csv')
         self.health=Health(user_data()/'健康.csv')
@@ -225,6 +227,8 @@ class Services:
         app=request['app']; op=request['operation']; self.current_request=request
         if self.active!=(app,request['generation']):
             self.dictation_ble.close()
+            recorder=getattr(self,'recorder',None)
+            if recorder is not None: recorder.close()
             if app!=9: self.stop_media()
             if self.cloud:self.cloud.suspend()
             self.audio.stop_microphone(); self.audio.drain()
@@ -244,6 +248,10 @@ class Services:
         if app==2:
             if op in ('enter','enter:ai'): self.dictation_ble.open((app,request['generation']),self.ai if op=='enter:ai' else None)
             return self.dictation_ble.status()
+        if app==RECORDER_APP:
+            # 录音机: the badge microphone is saved as WAV files here; nothing is recognised or pasted.
+            if op=='enter': self.recorder.open((app,request['generation']))
+            return self.recorder.status()
         if app==1:
             if self.cloud is not None and not self.hello_ready():
                 self.cloud.close();self.cloud=None
@@ -397,6 +405,7 @@ class Services:
     def snapshot(self):
         details=dict(self.details,audio=dict(self.audio.stats),media=dict(self.media.details))
         details['bluetooth_dictation']=dict(self.dictation_ble.stats)
+        details['recorder']=dict(self.recorder.stats,current_seconds=round(self.recorder.current_seconds(),1))
         details['ledger']=dict(self.ledger.stats,rows=len(self.ledger.rows),path=str(self.ledger.path))
         details['health']=dict(self.health.stats,rows=len(self.health.rows),path=str(self.health.path))
         details['books']=dict(self.books.stats,badge=self.books.badge)
@@ -405,7 +414,7 @@ class Services:
 
     def close(self):
         self.stop.set()
-        for cleanup in (self.dictation_ble.close,self.stop_media,
+        for cleanup in (self.dictation_ble.close,self.recorder.close,self.stop_media,
                         lambda:self.cloud.close() if self.cloud else None,self.audio.close):
             try: cleanup()
             except Exception: pass

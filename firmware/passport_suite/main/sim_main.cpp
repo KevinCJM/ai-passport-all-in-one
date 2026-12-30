@@ -113,7 +113,7 @@ void domainTests(Runtime& runtime) {
     puts("CASE_PASS foreground_only_timer_pause_notifications");
 }
 void settingsTests(Runtime& runtime){
-    CHECK(kFunctions.size()==49&&kFunctions.back()==App::Settings&&kFunctions[0]==App::Chat);
+    CHECK(kFunctions.size()==51&&kFunctions.back()==App::Settings&&kFunctions[0]==App::Chat);
     // Physical long-confirm emits Back: each step must follow the hierarchy.
     for(auto app:kFunctions){
         CHECK(runtime.switchTo(app)==Result::Ok);runtime.model.settingsPage=SettingsPage::List;
@@ -1648,7 +1648,7 @@ extern "C" void app_main() {
             printf("DIAG_ENTER app=%d heap=%u\n",int(dapp),unsigned(esp_get_free_heap_size()));
             CHECK(runtime.switchTo(dapp)==Result::Ok);
             dm.livePhase=LivePhase::Ready;
-            const unsigned views=dapp==App::Netease?4:5;
+            const unsigned views=dapp==App::Netease?4:6;
             for(unsigned nv=0;nv<views;++nv){
                 if(dapp==App::Netease){
                     auto& v=dm.page.netease; v=NeteaseView{}; v.view=static_cast<uint8_t>(nv); v.count=10; v.total=400; v.start=0;
@@ -1657,7 +1657,7 @@ extern "C" void app_main() {
                     for(unsigned r=0;r<NeteaseView::kRows;++r){strcpy(v.rows[r].name,"很长的中文歌曲名字测试一下显示效果");strcpy(v.rows[r].note,"03:45");}
                     for(unsigned l=0;l<4;++l)strcpy(v.lyrics[l],"这是一行歌词用于测试排版效果");
                 }else{
-                    auto& v=dm.page.wb; v=WbView{}; v.view=static_cast<uint8_t>(nv); v.online=true; v.creditKnown=true; v.remain=3070.69f; v.total=5293.0f; v.count=3; v.battery=88; v.elapsed=42;
+                    auto& v=dm.page.wb; v=WbView{}; v.view=static_cast<uint8_t>(nv); v.online=true; v.creditKnown=true; v.remain=3070.69f; v.total=5293.0f; v.baseRemain=70.69f; v.baseTotal=500.0f; v.bonusRemain=3000.0f; v.bonusTotal=3000.0f; v.expireAmount=70.69f; v.expireDays=2; strcpy(v.expireTime,"2026-12-31 23:59"); strcpy(v.expireLabel,"体验版套餐"); v.count=3; v.battery=88; v.elapsed=42;
                     const char* st[3]={"RUNNING","NEED_APPROVAL","COMPLETED"};
                     for(unsigned t=0;t<WbView::kTasks;++t){strcpy(v.tasks[t].state,st[t]);strcpy(v.tasks[t].name,"很长的任务名称用于测试换行与截断效果");strcpy(v.tasks[t].model,"deepseek-v4.1-flash");strcpy(v.tasks[t].msg,"正在整理文档并检查配置");v.tasks[t].credit=12.5f;}
                     strcpy(v.tool,"bash"); strcpy(v.hint,"sudo rm -rf /tmp/wb-test/cache-dir --verbose --preserve-permissions # cleanup old build artifacts and logs from previous runs of the project"); strcpy(v.note,"确认放行 · 长按下键拒绝");

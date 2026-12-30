@@ -1774,7 +1774,88 @@ def _origin_of(url: str) -> str:
     except ValueError:
         return "https://copilot.tencent.com"
 
-def fetch_balance(auth: dict, timeout: float = 15.0) -> tuple[float, float]:
+def _expiry_label(account: dict) -> str:
+    """把账户来源缩成适合胸牌屏幕显示的短标签。"""
+    attrs = {str(a.get("Key")): a.get("Value")
+             for a in (account.get("AccountAttributes") or []) if isinstance(a, dict)}
+    text = " ".join(str(x or "") for x in (
+        attrs.get("grantReason"), attrs.get("grantSource"),
+        account.get("PackageName"), account.get("SubProductName")))
+    for key, label in (("签到", "签到积分"), ("成长计划", "成长计划"), ("官方活动", "官方活动"),
+                       ("拉新", "拉新奖励"), ("注册积分", "注册奖励"), ("返还", "差额返还"),
+                       ("赠送包", "赠送积分"), ("体验版", "体验版套餐")):
+        if key in text:
+            return label
+    return "套餐积分"
+
+
+def nearest_expiring(accounts: list | None, now: datetime | None = None) -> dict:
+    """找最近一条仍有余额、且尚未到期的积分包（余额为 0 的条目自动跳过）。
+
+    账户按发放顺序返回，既有已过期的（Status=3、余额通常 0）也有余额为 0 的
+    有效账户；按到期时间升序过滤后取第一条，到期时间优先 CycleEndTime，
+    其次 ExpiredTime。
+    """
+    now = now or datetime.now()
+    best = None
+    for account in accounts or []:
+        remain = float(account.get("CycleCapacityRemainPrecise") or 0.0)
+        if remain <= 0:
+            continue
+        raw = account.get("CycleEndTime") or account.get("ExpiredTime") or ""
+        if not isinstance(raw, str) or len(raw) < 10:
+            continue
+        try:
+            expiry = datetime.strptime(raw[:19], "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            try:
+                expiry = datetime.combine(datetime.strptime(raw[:10], "%Y-%m-%d").date(),
+                                          datetime.min.time())
+            except ValueError:
+                continue
+        if expiry <= now:
+            continue
+        if best is None or expiry < best[0]:
+            best = (expiry, remain, _expiry_label(account))
+    if best is None:
+        return {"expire_amount": 0.0, "expire_time": "", "expire_label": "", "expire_days": -1}
+    expiry, remain, label = best
+    return {
+        "expire_amount": round(remain, 2),
+        "expire_time": expiry.strftime("%Y-%m-%d %H:%M"),
+        "expire_label": label,
+        "expire_days": (expiry.date() - now.date()).days,
+    }
+
+
+def split_balance(accounts: list | None) -> dict:
+    """把余额账户拆成「套餐基础」与「平台奖励」两部分，并找出最近到期的积分。
+
+    平台赠送/奖励账户带 AccountAttributes.grantSource（签到、成长计划、官方活动、拉新等），
+    或 SubProductName/PackageName 标为「赠送包」；其余（付费套餐、体验版）归套餐基础。
+    两部分之和与原先的 remain/total 完全一致，旧固件/旧控制台只读 remain/total 也不受影响。
+    """
+    base_remain = base_total = bonus_remain = bonus_total = 0.0
+    for account in accounts or []:
+        remain = float(account.get("CycleCapacityRemainPrecise") or 0.0)
+        size = float(account.get("CycleCapacitySizePrecise") or 0.0)
+        attrs = {str(a.get("Key")): a.get("Value")
+                 for a in (account.get("AccountAttributes") or []) if isinstance(a, dict)}
+        sub = str(account.get("SubProductName") or "")
+        pkg = str(account.get("PackageName") or "")
+        if attrs.get("grantSource") or "赠送包" in sub or "赠送包" in pkg:
+            bonus_remain += remain; bonus_total += size
+        else:
+            base_remain += remain; base_total += size
+    tidy = lambda x: round(x, 2)
+    return {
+        "remain": tidy(base_remain + bonus_remain), "total": tidy(base_total + bonus_total),
+        "base_remain": tidy(base_remain), "base_total": tidy(base_total),
+        "bonus_remain": tidy(bonus_remain), "bonus_total": tidy(bonus_total),
+        **nearest_expiring(accounts),
+    }
+
+def fetch_balance(auth: dict, timeout: float = 15.0) -> dict:
     token = auth["access_token"]
     uid = auth["uid"]
     if isinstance(token, dict) and token.get("$wbEncrypted"):
@@ -1836,12 +1917,7 @@ def fetch_balance(auth: dict, timeout: float = 15.0) -> tuple[float, float]:
     except (KeyError, TypeError):
         raise RuntimeError("WorkBuddy 余额格式无法识别（平台可能改版）")
 
-    remaining = 0.0
-    total = 0.0
-    for account in accounts or []:
-        remaining += float(account.get("CycleCapacityRemainPrecise") or 0.0)
-        total += float(account.get("CycleCapacitySizePrecise") or 0.0)
-    return remaining, total
+    return split_balance(accounts)
 
 def _load_credit_auth() -> tuple[dict | None, str]:
     """解析周期积分所需凭据，返回 (auth, reason)。
@@ -5112,16 +5188,17 @@ class UnifiedDaemon:
     async def _push_credit(self) -> None:
         if not self._auth:
             return
-        remain, total = fetch_balance(self._auth)
-        ok = await self._write({"remain": remain, "total": total})
+        credit = fetch_balance(self._auth)
+        ok = await self._write(dict(credit))
         # 积分已取到：清空错误态，并把「一键登录」状态复位为 idle ——
         # 否则 done 会一直挂着，将来凭据失效时前端按钮被隐藏、提示区被旧文案占住。
-        self._st.set(credit={"remain": remain, "total": total}, credit_reason="",
-                     login_state="idle", login_msg="")
+        self._st.set(credit=credit, credit_reason="", login_state="idle", login_msg="")
         # 成功即清空错误态，让下一次失败能重新完整打印。
         self._credit_err, self._credit_err_count = "", 0
         if ok:
-            self._log(f"[daemon] 积分已推 remain={remain:g} total={total:g}")
+            self._log(f"[daemon] 积分已推 基础 {credit['base_remain']:g}/{credit['base_total']:g} "
+                      f"奖励 {credit['bonus_remain']:g} 合计 {credit['remain']:g}/{credit['total']:g} "
+                      f"最近过期 {credit['expire_amount']:g}@{credit['expire_time'] or '--'}")
         else:
             self._log("[daemon] 积分已查询，设备未连接（下一周期再推）")
 
@@ -6325,12 +6402,21 @@ body.modal-open{overflow:hidden}
         <span class="t">WorkBuddy 积分</span>
         <span class="r"><span class="chipst" id="creditState">--</span></span>
       </div>
-      <div class="kv" style="align-items:flex-end">
-        <span>剩余 / 总额</span>
+      <div class="kv" style="font-size:11.5px">
+        <span>套餐基础积分</span>
+        <b><span id="baseRemain">--</span> <span style="color:var(--dim);font-weight:400">/</span> <span id="baseTotal" style="color:var(--muted);font-weight:400">--</span></b>
+      </div>
+      <div class="kv" style="font-size:11.5px">
+        <span>平台奖励积分</span>
+        <b><span id="bonusRemain">--</span> <span style="color:var(--dim);font-weight:400">签到 · 活动</span></b>
+      </div>
+      <div class="kv" style="align-items:flex-end;margin-top:4px">
+        <span>剩余合计 / 总额</span>
         <b style="font-size:15px;color:var(--txt)"><span id="remain">--</span> <span style="color:var(--dim)">/</span> <span id="total" style="color:var(--muted)">--</span></b>
       </div>
       <div class="bar" id="usageWrap"><i id="usagebar"></i></div>
       <div class="kv" style="font-size:11px"><span id="usedPct">已消耗 --</span><span id="creditHint" class="hint" style="min-height:0"></span></div>
+      <div class="kv" style="font-size:11px"><span>最近过期</span><span id="expireInfo" style="color:var(--muted);text-align:right"></span></div>
       <div class="metric-ft">
         <span class="mono" style="font-size:10.5px">每 2s 刷新</span>
         <button class="btn sm" id="btnLogin" onclick="doLogin()" style="display:none">
@@ -6893,12 +6979,17 @@ async function refreshStatus(){
     if($('batt')) $('batt').textContent = (d.battery != null) ? d.battery + '%' : '--%';
     if($('battTop')) $('battTop').textContent = (d.battery != null) ? d.battery + '%' : '--';
 
-    // ---- 积分 ----
+    // ---- 积分（套餐基础 + 平台奖励） ----
     const c = d.credit;
     const hint = $('creditHint');
+    const fmtCredit = v => Number(v || 0).toLocaleString(undefined, {maximumFractionDigits:2});
+    const split = c && c.base_remain != null;
+    if($('baseRemain')) $('baseRemain').textContent = c ? fmtCredit(split ? c.base_remain : c.remain) : '--';
+    if($('baseTotal')) $('baseTotal').textContent = c ? fmtCredit(split ? c.base_total : c.total) : '--';
+    if($('bonusRemain')) $('bonusRemain').textContent = c ? fmtCredit(split ? c.bonus_remain : 0) : '--';
     if(c && c.total){
-      $('remain').textContent = Math.round(c.remain).toLocaleString();
-      $('total').textContent = Math.round(c.total).toLocaleString();
+      $('remain').textContent = fmtCredit(c.remain);
+      $('total').textContent = fmtCredit(c.total);
       const used = Math.max(0, c.total - c.remain);
       const pct = c.total > 0 ? Math.round(used/c.total*100) : 0;
       $('usagebar').style.width = Math.min(100, pct) + '%';
@@ -6911,7 +7002,15 @@ async function refreshStatus(){
         cst.textContent = left >= 50 ? '储备充足' : (left >= 20 ? '注意余额' : '余额偏低');
       }
       if(hint){ hint.className = 'hint'; hint.textContent = ''; }
+      if($('expireInfo')){
+        if(c.expire_amount > 0 && c.expire_time){
+          const days = c.expire_days === 0 ? '今天到期' : (c.expire_days > 0 ? c.expire_days + '天后' : '');
+          $('expireInfo').textContent = [fmtCredit(c.expire_amount), c.expire_time.slice(5), days, c.expire_label]
+            .filter(Boolean).join(' · ');
+        }else $('expireInfo').textContent = '暂无即将过期的积分';
+      }
     }else{
+      if($('expireInfo')) $('expireInfo').textContent = '--';
       $('remain').textContent='--'; $('total').textContent='--'; $('usagebar').style.width='0%';
       if($('usageWrap')) $('usageWrap').className = 'bar';
       if($('usedPct')) $('usedPct').textContent = '已消耗 --';

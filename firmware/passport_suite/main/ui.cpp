@@ -116,7 +116,7 @@ constexpr int kCells = 9;  // menu: a 3 x 3 page of icons
 constexpr unsigned kDrawRows = 20;
 struct Badge { const char* symbol; uint32_t color; uint32_t ink{}; };  // ink: the icon on its tile (0: the page's dark)
 // Pages that draw their own title and body (no hero card, heading or notice line).
-constexpr bool ownPage(App app){return app==App::Book||app==App::Morse||app==App::Quake||app==App::Quiz||app==App::Hacker||app==App::Wifi||app==App::Sound||app==App::Motion||app==App::Forecast||app==App::Noise||app==App::Alarm||app==App::Stock||app==App::Macro||app==App::Typhoon||app==App::Hot||app==App::Memo||app==App::Dictation||app==App::Wheel||app==App::Score||app==App::Translate||app==App::Guard||app==App::Todo||app==App::Ledger||app==App::Health||app==App::Calc||app==App::Voice||app==App::Walkie||app==App::Train||app==App::Netease||app==App::Ximalaya||app==App::WorkBuddy;}
+constexpr bool ownPage(App app){return app==App::Book||app==App::Morse||app==App::Quake||app==App::Quiz||app==App::Hacker||app==App::Wifi||app==App::Sound||app==App::Motion||app==App::Forecast||app==App::Noise||app==App::Alarm||app==App::Stock||app==App::Macro||app==App::Typhoon||app==App::Hot||app==App::Memo||app==App::Dictation||app==App::Recorder||app==App::Wheel||app==App::Score||app==App::Translate||app==App::Guard||app==App::Todo||app==App::Ledger||app==App::Health||app==App::Calc||app==App::Voice||app==App::Walkie||app==App::Train||app==App::Netease||app==App::Ximalaya||app==App::WorkBuddy;}
 // Once these pages show content, a refresh or the next item loads behind it instead of under the loading screen.
 bool keepsContent(App app,const Model& m){
     return (app==App::Podcast&&m.podcastCount)||(app==App::Daily&&*m.page.daily.en)||(app==App::Quiz&&m.quizCount)||(app==App::Quake&&m.quakeCount)||(app==App::Hacker&&m.storyCount)||(app==App::Forecast&&m.page.forecast.days)||(app==App::Stock&&m.stockCount)||app==App::Macro||(app==App::Typhoon&&m.page.typhoon.count)||(app==App::Hot&&m.hotCount)||app==App::Memo||app==App::Translate||app==App::Guard||app==App::Train||(app==App::Ximalaya&&m.page.ximalaya.view==0);
@@ -150,6 +150,7 @@ Badge appBadge(App app){
     switch(app){
     case App::Chat: return {ICON_ROBOT,0x5fd3ff};
     case App::Dictation: return {LV_SYMBOL_KEYBOARD,0xb59cff};
+    case App::Recorder: return {ICON_MIC,0xff5d6c};
     case App::Focus: return {LV_SYMBOL_BELL,0xff8a73};
     case App::Monitor: return {LV_SYMBOL_EYE_OPEN,0x7fb6ff};
     case App::Radio: return {LV_SYMBOL_VOLUME_MAX,0xffc861};
@@ -270,10 +271,12 @@ struct XimalayaUi {
     uint32_t qrHash{UINT32_MAX};
     uint8_t built{255};  // view built now; only its widgets live in the 25 KiB LVGL pool
 } xm;
-// WorkBuddy 伴生控制台: credit gauge, sessions, running task, approval and ask views.
+// WorkBuddy 伴生控制台: total credit gauge + plan credits, nearest expiry, sessions, running task, approval and ask views.
 struct WbUi {
     lv_obj_t *root{}, *pos{};
-    lv_obj_t *credit{}, *creditBig{}, *creditCap{}, *creditMeta{}, *creditTrack{}, *creditFill{}, *creditUsed{}, *creditNote{};
+    lv_obj_t *credit{}, *creditCap{}, *creditBig{}, *creditMeta{}, *creditTrack{}, *creditFill{}, *creditUsed{};
+    lv_obj_t *creditBaseCap{}, *creditBaseBig{}, *creditBaseMeta{}, *creditNote{};
+    lv_obj_t *expire{}, *expireCap{}, *expireBig{}, *expireUnit{}, *expireTime{}, *expireDays{}, *expireSource{};
     lv_obj_t *list{}, *listHead{};
     lv_obj_t *rows[WbView::kTasks]{}, *rowBadges[WbView::kTasks]{}, *rowNames[WbView::kTasks]{}, *rowStates[WbView::kTasks]{}, *rowNotes[WbView::kTasks]{};
     lv_obj_t *run{}, *runCap{}, *runName{}, *runModel{}, *runState{}, *runCredit{}, *runMsg{};
@@ -334,7 +337,7 @@ void renderChrome(const Runtime& runtime){
     const bool alt=app==App::Dictation?m.aiDictation:app==App::Calendar?m.calendarView!=0:app==App::Quiz?m.quizShown:app==App::Podcast?m.podcastPlayer:app==App::Radio?m.radioList!=0:app==App::Stock?m.stockDetail:app==App::Macro?m.macroDetail:app==App::Hot?m.hotDetail:app==App::Forecast?m.forecastView==3&&m.page.forecast.warnings&&m.page.forecast.warnings!=0xff:app==App::Alarm?m.alarmRinging:app==App::Walkie?m.walkieAuto:app==App::Noise?m.noiseRow==std::size(kNoiseSounds):app==App::Stopwatch&&m.swRunning;
     const auto* hint=keyHint(app,m.settingsPage,m.focusRunning,*m.pairingCode,m.live&&m.livePhase==LivePhase::Loading,m.live&&m.livePhase==LivePhase::Error,alt,app==App::Wifi?m.wifiTab:app==App::Settings?(m.settingsPage==SettingsPage::City?dictationTab(m):m.settingsPage==SettingsPage::Idle?m.idleRow:m.wifiSetup?0u:m.wifiArmed?3u:m.wifiRow?2u:1u):
         app==App::Rate?voiceTab(m,m.rateArmed):app==App::Stock?voiceTab(m,m.stockArmed):app==App::Macro?0u:app==App::Countdown?voiceTab(m,m.countdownArmed):
-        app==App::Alarm?(m.alarmRinging&&m.timerRang?10u:m.listening()?3u:m.voiceBusy()?4u:m.alarmEdit&&m.timerPicked()?(m.timerEnd?7u:m.timerLeft?8u:6u):m.alarmEdit?5u:m.timerPicked()?9u:m.alarmArmed?2u:m.alarmIndex?1u:0u):app==App::Memo?memoTab(m):app==App::Wheel?(m.wheelArmed?3u:dictationTab(m)):app==App::Score?(m.scoreArmed?2u:(m.page.score.players()>2?3u:0u)+(m.page.score.fresh()?0u:1u)):app==App::Todo?(m.todoRinging?5u:m.listening()?3u:m.voiceBusy()?4u:m.todoArmed?2u:m.todoIndex?1u:0u):app==App::Ledger?(m.listening()?3u:m.voiceBusy()?4u:m.ledgerArmed?2u:m.ledgerIndex?1u:0u):app==App::Health?healthTab(m):app==App::Train?trainTab(m):app==App::Morse?morseTab(m):app==App::Calc||app==App::Voice?(m.listening()?1u:m.voiceBusy()?2u:app==App::Voice&&m.voiceDropAsk?3u:0u):app==App::Walkie?(m.walkieTalk?1u:m.walkiePhase==2?2u:0u):app==App::Dictation||app==App::Status||app==App::Translate?dictationTab(m):app==App::Calendar?m.calendarView:app==App::Podcast?unsigned(m.podcastEpisodes):app==App::Radio?unsigned(m.radioList):app==App::Netease?unsigned(m.page.netease.view):app==App::Ximalaya?unsigned(m.page.ximalaya.view):m.soundView);
+        app==App::Alarm?(m.alarmRinging&&m.timerRang?10u:m.listening()?3u:m.voiceBusy()?4u:m.alarmEdit&&m.timerPicked()?(m.timerEnd?7u:m.timerLeft?8u:6u):m.alarmEdit?5u:m.timerPicked()?9u:m.alarmArmed?2u:m.alarmIndex?1u:0u):app==App::Memo?memoTab(m):app==App::Wheel?(m.wheelArmed?3u:dictationTab(m)):app==App::Score?(m.scoreArmed?2u:(m.page.score.players()>2?3u:0u)+(m.page.score.fresh()?0u:1u)):app==App::Todo?(m.todoRinging?5u:m.listening()?3u:m.voiceBusy()?4u:m.todoArmed?2u:m.todoIndex?1u:0u):app==App::Ledger?(m.listening()?3u:m.voiceBusy()?4u:m.ledgerArmed?2u:m.ledgerIndex?1u:0u):app==App::Health?healthTab(m):app==App::Train?trainTab(m):app==App::Morse?morseTab(m):app==App::Calc||app==App::Voice?(m.listening()?1u:m.voiceBusy()?2u:app==App::Voice&&m.voiceDropAsk?3u:0u):app==App::Walkie?(m.walkieTalk?1u:m.walkiePhase==2?2u:0u):streamsMicrophone(app)||app==App::Status||app==App::Translate?dictationTab(m):app==App::Calendar?m.calendarView:app==App::Podcast?unsigned(m.podcastEpisodes):app==App::Radio?unsigned(m.radioList):app==App::Netease?unsigned(m.page.netease.view):app==App::Ximalaya?unsigned(m.page.ximalaya.view):m.soundView);
     if(app==App::Menu&&runtime.menuLayout().mode==MenuLayout::List)hint="上下：选择 | 长按上下：快移 | 确认：进入";
     char text[256];
     // 打开 Mac 程序: what the computer is doing takes the key hints' place for a few seconds, on any page.
@@ -1061,7 +1064,7 @@ void wbBuild(unsigned view){
     lv_obj_t* root=wbUi.root; lv_obj_t* pos=wbUi.pos;
     if(wbUi.built!=255){
         lv_obj_t* old=nullptr;
-        switch(wbUi.built){case 0:old=wbUi.credit;break;case 1:old=wbUi.list;break;case 2:old=wbUi.run;break;case 3:old=wbUi.approval;break;case 4:old=wbUi.ask;break;default:break;}
+        switch(wbUi.built){case 0:old=wbUi.credit;break;case 1:old=wbUi.expire;break;case 2:old=wbUi.list;break;case 3:old=wbUi.run;break;case 4:old=wbUi.approval;break;case 5:old=wbUi.ask;break;default:break;}
         if(old)lv_obj_delete(old);
     }
     wbUi=WbUi{}; wbUi.root=root; wbUi.pos=pos; wbUi.built=static_cast<uint8_t>(view);
@@ -1069,14 +1072,26 @@ void wbBuild(unsigned view){
     if(view==0){
         w.credit=lv_obj_create(root);box(w.credit,8,34,224,204,kPanel,14);
         lv_obj_set_style_border_width(w.credit,1,0);lv_obj_set_style_border_color(w.credit,lv_color_hex(kBorder),0);
-        w.creditCap=label(w.credit,12,12,200,LV_FONT_DEFAULT,kMuted);setTextAlign(w.creditCap,LV_TEXT_ALIGN_CENTER,0);setLabel(w.creditCap,"剩余积分");
-        w.creditBig=label(w.credit,8,30,208,&lv_font_montserrat_48,kAccent);setTextAlign(w.creditBig,LV_TEXT_ALIGN_CENTER,0);
-        w.creditMeta=label(w.credit,8,90,208,LV_FONT_DEFAULT,kMuted);setTextAlign(w.creditMeta,LV_TEXT_ALIGN_CENTER,0);
-        w.creditTrack=lv_obj_create(w.credit);box(w.creditTrack,24,118,176,10,kBorder,5);
-        w.creditFill=lv_obj_create(w.creditTrack);box(w.creditFill,0,0,1,10,kAccent,5);
-        w.creditUsed=label(w.credit,8,138,208,LV_FONT_DEFAULT,kText);setTextAlign(w.creditUsed,LV_TEXT_ALIGN_CENTER,0);
-        w.creditNote=label(w.credit,8,170,208,LV_FONT_DEFAULT,kMuted);setTextAlign(w.creditNote,LV_TEXT_ALIGN_CENTER,0);
+        w.creditCap=label(w.credit,12,8,200,LV_FONT_DEFAULT,kMuted);setTextAlign(w.creditCap,LV_TEXT_ALIGN_CENTER,0);setLabel(w.creditCap,"剩余总积分");
+        w.creditBig=label(w.credit,8,26,208,&lv_font_montserrat_48,kAccent);setTextAlign(w.creditBig,LV_TEXT_ALIGN_CENTER,0);
+        w.creditMeta=label(w.credit,8,80,208,LV_FONT_DEFAULT,kMuted);setTextAlign(w.creditMeta,LV_TEXT_ALIGN_CENTER,0);
+        w.creditTrack=lv_obj_create(w.credit);box(w.creditTrack,12,104,200,6,kBorder,3);
+        w.creditFill=lv_obj_create(w.creditTrack);box(w.creditFill,0,0,1,6,kAccent,3);
+        w.creditUsed=label(w.credit,8,118,208,LV_FONT_DEFAULT,kText);setTextAlign(w.creditUsed,LV_TEXT_ALIGN_CENTER,0);
+        w.creditBaseCap=label(w.credit,12,140,200,LV_FONT_DEFAULT,kMuted);setLabel(w.creditBaseCap,"套餐基础积分");
+        w.creditBaseBig=label(w.credit,12,156,116,&lv_font_montserrat_24,kAccent);setTextAlign(w.creditBaseBig,LV_TEXT_ALIGN_LEFT,0);
+        w.creditBaseMeta=label(w.credit,128,162,84,LV_FONT_DEFAULT,kMuted);setTextAlign(w.creditBaseMeta,LV_TEXT_ALIGN_RIGHT,0);
+        w.creditNote=label(w.credit,8,182,208,LV_FONT_DEFAULT,kMuted);setTextAlign(w.creditNote,LV_TEXT_ALIGN_CENTER,0);
     }else if(view==1){
+        w.expire=lv_obj_create(root);box(w.expire,8,34,224,204,kPanel,14);
+        lv_obj_set_style_border_width(w.expire,1,0);lv_obj_set_style_border_color(w.expire,lv_color_hex(kBorder),0);
+        w.expireCap=label(w.expire,12,8,200,LV_FONT_DEFAULT,kMuted);setTextAlign(w.expireCap,LV_TEXT_ALIGN_CENTER,0);setLabel(w.expireCap,"最近过期积分");
+        w.expireBig=label(w.expire,8,28,208,&lv_font_montserrat_48,kAccent);setTextAlign(w.expireBig,LV_TEXT_ALIGN_CENTER,0);
+        w.expireUnit=label(w.expire,8,86,208,LV_FONT_DEFAULT,kMuted);setTextAlign(w.expireUnit,LV_TEXT_ALIGN_CENTER,0);setLabel(w.expireUnit,"积分将到期");
+        w.expireTime=label(w.expire,8,112,208,LV_FONT_DEFAULT,kText);setTextAlign(w.expireTime,LV_TEXT_ALIGN_CENTER,0);
+        w.expireDays=label(w.expire,8,138,208,LV_FONT_DEFAULT,kAccent);setTextAlign(w.expireDays,LV_TEXT_ALIGN_CENTER,0);
+        w.expireSource=label(w.expire,8,168,208,LV_FONT_DEFAULT,kMuted);setTextAlign(w.expireSource,LV_TEXT_ALIGN_CENTER,0);
+    }else if(view==2){
         w.list=lv_obj_create(root);box(w.list,0,34,240,222,kBg);
         w.listHead=label(w.list,12,0,216,LV_FONT_DEFAULT,kMuted);
         for(unsigned i=0;i<WbView::kTasks;++i){
@@ -1087,7 +1102,7 @@ void wbBuild(unsigned view){
             w.rowStates[i]=label(w.rows[i],148,6,68,LV_FONT_DEFAULT,kAccent);setTextAlign(w.rowStates[i],LV_TEXT_ALIGN_RIGHT,0);
             w.rowNotes[i]=label(w.rows[i],18,31,198,LV_FONT_DEFAULT,kMuted);lv_obj_set_height(w.rowNotes[i],20);
         }
-    }else if(view==2){
+    }else if(view==3){
         w.run=lv_obj_create(root);box(w.run,8,34,224,204,kPanel,14);
         lv_obj_set_style_border_width(w.run,1,0);lv_obj_set_style_border_color(w.run,lv_color_hex(kBorder),0);
         w.runCap=label(w.run,12,10,200,LV_FONT_DEFAULT,kMuted);
@@ -1096,7 +1111,7 @@ void wbBuild(unsigned view){
         w.runState=label(w.run,12,110,200,LV_FONT_DEFAULT,kText);
         w.runCredit=label(w.run,12,136,200,LV_FONT_DEFAULT,kMuted);
         w.runMsg=label(w.run,12,164,200,LV_FONT_DEFAULT,kMuted);lv_label_set_long_mode(w.runMsg,LV_LABEL_LONG_WRAP);lv_obj_set_height(w.runMsg,36);lv_obj_set_style_max_height(w.runMsg,36,0);
-    }else if(view==3){
+    }else if(view==4){
         w.approval=lv_obj_create(root);box(w.approval,8,34,224,204,0x2a1218,14);
         lv_obj_set_style_border_width(w.approval,1,0);lv_obj_set_style_border_color(w.approval,lv_color_hex(0xe5484d),0);
         w.apprHead=label(w.approval,12,8,90,LV_FONT_DEFAULT,0xff8a73);setLabel(w.apprHead,"危险审批");
@@ -1108,7 +1123,7 @@ void wbBuild(unsigned view){
         }
         setLabel(w.apprLabels[0],"放行执行");setLabel(w.apprLabels[1],"拦截拒绝");
         w.apprNote=label(w.approval,8,188,208,LV_FONT_DEFAULT,kMuted);setTextAlign(w.apprNote,LV_TEXT_ALIGN_CENTER,0);
-    }else if(view==4){
+    }else if(view==5){
         w.ask=lv_obj_create(root);box(w.ask,8,34,224,204,kPanel,14);
         lv_obj_set_style_border_width(w.ask,1,0);lv_obj_set_style_border_color(w.ask,lv_color_hex(kBorder),0);
         w.askHead=label(w.ask,12,8,80,LV_FONT_DEFAULT,kAccent);setLabel(w.askHead,"AI 提问");
@@ -1128,33 +1143,54 @@ void initWorkbuddy(lv_obj_t* screen){
 }
 void renderWorkbuddy(const Model& m){
     const auto& v=m.page.wb; wbBuild(v.view); auto& w=wbUi; char text[256];
-    if(v.view==3||v.view==4){
+    if(v.view==4||v.view==5){
         const int left=std::max(0,90-int(v.elapsed));
-        snprintf(text,sizeof(text),"%s %ds",v.view==3?"审批":"提问",left);
+        snprintf(text,sizeof(text),"%s %ds",v.view==4?"审批":"提问",left);
         setLabel(w.pos,text);setTextColor(w.pos,lv_color_hex(left<=10?0xff6b6b:kMuted),0);
     }else{
         if(v.online&&v.battery)snprintf(text,sizeof(text),"在线 · 电量 %u%%",unsigned(v.battery));
         else snprintf(text,sizeof(text),"%s",v.online?"WiFi 在线":"电脑未连接");
         setLabel(w.pos,text);setTextColor(w.pos,lv_color_hex(v.online?kAccent:kMuted),0);
     }
-    visible(w.credit,v.view==0);visible(w.list,v.view==1);visible(w.run,v.view==2);visible(w.approval,v.view==3);
-    visible(w.ask,v.view==4);
+    visible(w.credit,v.view==0);visible(w.expire,v.view==1);visible(w.list,v.view==2);visible(w.run,v.view==3);
+    visible(w.approval,v.view==4);visible(w.ask,v.view==5);
 
     if(v.view==0){
         if(v.creditKnown){
+            const bool low=v.total>0&&v.remain<v.total*0.2f;
             snprintf(text,sizeof(text),"%g",double(v.remain));setLabel(w.creditBig,text);
             snprintf(text,sizeof(text),"总额 %g · 已用 %g",double(v.total),double(v.total-v.remain>0?v.total-v.remain:0));setLabel(w.creditMeta,text);
             const unsigned used=v.total>0?unsigned(std::clamp((v.total-v.remain)/v.total,0.0f,1.0f)*100.0f+0.5f):0;
             snprintf(text,sizeof(text),"已用 %u%%",used);setLabel(w.creditUsed,text);
-            const bool low=v.total>0&&v.remain<v.total*0.2f;
-            lv_obj_set_width(w.creditFill,std::max(1,std::min(176,int(176.0f*std::clamp(v.remain/v.total,0.0f,1.0f)))));
+            lv_obj_set_width(w.creditFill,std::max(1,std::min(200,int(200.0f*(v.total>0?std::clamp(v.remain/v.total,0.0f,1.0f):0.0f)))));
             setBgColor(w.creditFill,lv_color_hex(low?0xff6b6b:kAccent),0);setTextColor(w.creditBig,lv_color_hex(low?0xff6b6b:kAccent),0);
-            setLabel(w.creditNote,low?"余额见底，请及时充值":"上下切换页面");
+            const bool baseLow=v.baseTotal>0&&v.baseRemain<v.baseTotal*0.2f;
+            snprintf(text,sizeof(text),"%g",double(v.baseRemain));setLabel(w.creditBaseBig,text);
+            setTextColor(w.creditBaseBig,lv_color_hex(baseLow?0xff6b6b:kAccent),0);
+            snprintf(text,sizeof(text),"总额 %g",double(v.baseTotal));setLabel(w.creditBaseMeta,text);
+            snprintf(text,sizeof(text),"平台奖励积分 %g",double(v.bonusRemain));setLabel(w.creditNote,text);
         }else{
             setLabel(w.creditBig,"--");setLabel(w.creditMeta,v.online?"等待电脑推送积分":"请打开电脑端 WorkBuddy 控制台");
-            setLabel(w.creditUsed,"");setLabel(w.creditNote,"登录 WorkBuddy 账号后自动同步");lv_obj_set_width(w.creditFill,1);
+            setLabel(w.creditUsed,"");lv_obj_set_width(w.creditFill,1);
+            setLabel(w.creditBaseBig,"--");setLabel(w.creditBaseMeta,"");setLabel(w.creditNote,"登录 WorkBuddy 账号后自动同步");
         }
     }else if(v.view==1){
+        if(v.creditKnown&&v.expireAmount>0&&*v.expireTime){
+            snprintf(text,sizeof(text),"%g",double(v.expireAmount));setLabel(w.expireBig,text);
+            setLabel(w.expireUnit,"积分即将到期");
+            setLabel(w.expireTime,v.expireTime);
+            if(v.expireDays==0)setLabel(w.expireDays,"今天到期");
+            else if(v.expireDays>0){snprintf(text,sizeof(text),"%d 天后到期",int(v.expireDays));setLabel(w.expireDays,text);}
+            else setLabel(w.expireDays,"");
+            setLabel(w.expireSource,*v.expireLabel?v.expireLabel:"");
+            const uint32_t color=v.expireDays>=0&&v.expireDays<=3?0xff6b6b:kAccent;
+            setTextColor(w.expireBig,lv_color_hex(color),0);setTextColor(w.expireDays,lv_color_hex(color),0);
+        }else{
+            setLabel(w.expireBig,"--");setTextColor(w.expireBig,lv_color_hex(kAccent),0);
+            setLabel(w.expireUnit,v.creditKnown?"暂无即将过期的积分":"等待电脑推送积分");
+            setLabel(w.expireTime,"");setLabel(w.expireDays,"");setLabel(w.expireSource,"");
+        }
+    }else if(v.view==2){
         unsigned running=0;for(unsigned i=0;i<v.count&&i<WbView::kTasks;++i)if(!strcmp(v.tasks[i].state,"RUNNING"))++running;
         snprintf(text,sizeof(text),"会话 %u 条 · 运行 %u",unsigned(v.count),running);setLabel(w.listHead,text);
         for(unsigned i=0;i<WbView::kTasks;++i){
@@ -1168,7 +1204,7 @@ void renderWorkbuddy(const Model& m){
             setLabel(w.rowNotes[i],text);
         }
         if(!v.count)setLabel(w.listHead,v.online?"暂无正在进行的会话":"电脑端未连接");
-    }else if(v.view==2){
+    }else if(v.view==3){
         const WbTask* pick=nullptr;
         for(unsigned i=0;i<v.count&&i<WbView::kTasks;++i)if(!strcmp(v.tasks[i].state,"RUNNING")){pick=&v.tasks[i];break;}
         if(!pick&&v.count)pick=&v.tasks[0];
@@ -1179,13 +1215,13 @@ void renderWorkbuddy(const Model& m){
             snprintf(text,sizeof(text),"模型 · %s",*pick->model?pick->model:"默认");setLabel(w.runModel,text);
             snprintf(text,sizeof(text),"状态 · %s",wbStateName(pick->state));setLabel(w.runState,text);setTextColor(w.runState,lv_color_hex(wbStateColor(pick->state)),0);
             snprintf(text,sizeof(text),"本次消耗 %g 积分",double(pick->credit));setLabel(w.runCredit,text);
-            setLabel(w.runMsg,*pick->msg?pick->msg:running?"AI 正在干活，完成后会提醒":"上下切换页面");
+            setLabel(w.runMsg,*pick->msg?pick->msg:running?"AI 正在干活，完成后会提醒":"");
         }else{
             setLabel(w.runCap,"任务运行");setLabel(w.runName,"暂无任务");
             setLabel(w.runModel,"");setLabel(w.runState,"");setTextColor(w.runState,lv_color_hex(kMuted),0);setLabel(w.runCredit,"");
             setLabel(w.runMsg,v.online?"AI 开始干活会自动切到这里":"电脑端未连接");
         }
-    }else if(v.view==3){
+    }else if(v.view==4){
         setLabel(w.apprTool,*v.tool?v.tool:"工具");
         char lines[10][96]{};const unsigned n=wbWrapHint(v.hint,lines);
         const unsigned start=n?unsigned(m.wbScroll)%n:0;
@@ -1197,7 +1233,7 @@ void renderWorkbuddy(const Model& m){
             setTextColor(w.apprLabels[i],lv_color_hex(on?kBg:kText),0);
         }
         setLabel(w.apprNote,n>4?"确认执行 · 长按下键拒绝 · 长按上翻页":"确认执行 · 长按下键拒绝");
-    }else if(v.view==4){
+    }else if(v.view==5){
         setLabel(w.askTool,*v.tool?v.tool:"提问");
         setLabel(w.askText,*v.text?v.text:"(空问题)");
         for(unsigned i=0;i<WbView::kOpts;++i){
@@ -1388,7 +1424,7 @@ void renderNews(const Model& m){
 }
 // 蓝牙声纳: a disc where each device keeps its own bearing (from its address) and sits nearer the centre the stronger it is.
 const char* companyName(uint16_t id){
-    switch(id){case 0x004c:return "Apple";case 0x0006:return "微软";case 0x0075:return "三星";case 0x00e0:return "谷歌";case 0x027d:return "华为";
+    switch(id){case 0x004c:return "Apple";case 0x0002:return "Intel";case 0x0006:return "微软";case 0x0075:return "三星";case 0x00e0:return "谷歌";case 0x027d:return "华为";
     case 0x038f:return "小米";case 0x0157:return "华米";case 0x02e5:return "乐鑫";case 0x0059:return "Nordic";case 0x0171:return "亚马逊";default:return nullptr;}
 }
 void sonarLabel(const Model::SonarDevice& d,char* out,size_t size){
@@ -1428,7 +1464,7 @@ void drawSonar(lv_event_t* e){
         lv_area_t at{x-size,y-size,x+size,y+size};lv_draw_rect(layer,&dot,&at);
         if(focus){ring.color=lv_color_hex(kAccent);ring.width=2;ring.radius=10;ring.center={x,y};lv_draw_arc(layer,&ring);}
     }
-    // The connected phone: a green square at the top, tracked by its link RSSI.
+    // The connected computer or phone: a green square at the top, tracked by its link RSSI.
     if(m.sonarPeerRssi){
         const int r=sonarRadius(m.sonarPeerRssi);lv_draw_rect_dsc_t box;lv_draw_rect_dsc_init(&box);box.bg_opa=LV_OPA_TRANSP;
         box.border_color=lv_color_hex(0x22c55e);box.border_width=2;box.radius=2;lv_area_t at{cx-8,cy-r-8,cx+8,cy-r+8};lv_draw_rect(layer,&box,&at);
@@ -1446,10 +1482,12 @@ void renderSonar(const Runtime& runtime){
     const auto& m=runtime.model;drawModel=&m;uint8_t order[Model::kSonarSlots];const unsigned count=m.sonarVisible(order);char text[96];
     snprintf(text,sizeof(text),"%s %u",tr(m.sonarNamed?"有标识":"未标识"),count);setLabel(sonarMode,text);visible(sonarMode,!m.sonarList);
     const Model::SonarDevice* focus=nullptr;for(unsigned i=0;i<count;++i)if(!memcmp(m.sonar[order[i]].addr,m.sonarFocus,6))focus=&m.sonar[order[i]];
-    if(m.sonarPeerRssi&&!focus){snprintf(text,sizeof(text),"■ 已连接手机  %d dBm",m.sonarPeerRssi);setLabel(sonarInfo,text);setTextColor(sonarInfo,lv_color_hex(0x22c55e),0);
+    if(m.sonarPeerRssi&&!focus){snprintf(text,sizeof(text),"■ 已连接设备  %d dBm",m.sonarPeerRssi);setLabel(sonarInfo,text);setTextColor(sonarInfo,lv_color_hex(0x22c55e),0);
         snprintf(text,sizeof(text),"约 %.1f 米 · 上下键选择其他设备",sonarMeters(m.sonarPeerRssi));setLabel(sonarDetail,text);}
     else if(focus){char name[40];sonarLabel(*focus,name,sizeof(name));snprintf(text,sizeof(text),"%d dBm  %s",focus->rssi,name);setLabel(sonarInfo,text);setTextColor(sonarInfo,lv_color_hex(kAccent),0);
         snprintf(text,sizeof(text),"约 %.1f 米 · %02X:%02X:%02X",sonarMeters(focus->rssi),focus->addr[2],focus->addr[1],focus->addr[0]);setLabel(sonarDetail,text);}
+    else if(runtime.connected()){setTextColor(sonarInfo,lv_color_hex(0x22c55e),0);setLabel(sonarInfo,"■ 已连接电脑 · 等待信号");
+        setLabel(sonarDetail,"拔线后用蓝牙测量距离");}
     else{setTextColor(sonarInfo,lv_color_hex(kText),0);setLabel(sonarInfo,!runtime.settings().bluetoothEnabled?"蓝牙已关闭":count?"上下键选择设备":"正在扫描周围蓝牙设备");
         setLabel(sonarDetail,!runtime.settings().bluetoothEnabled?"请在系统设置中打开蓝牙":"越靠内圈信号越强");}
     lv_obj_invalidate(sonarView);
@@ -2543,6 +2581,68 @@ void initDictation(lv_obj_t* screen){
     dictationView=lv_obj_create(dictationRoot);box(dictationView,8,2,224,255,kBg);lv_obj_add_event_cb(dictationView,drawDictation,LV_EVENT_DRAW_MAIN,nullptr);
 }
 void renderDictation(const Model& m){drawModel=&m;lv_obj_invalidate(dictationView);}
+
+// 录音机: the badge microphone is written straight to a WAV file on the computer (Bluetooth, or USB). Nothing is
+// recognised; recording stops only when Confirm is pressed again, so the length is limited by the disk alone.
+lv_obj_t *recorderRoot,*recorderView;
+constexpr uint32_t kRecorder=0xff5d6c;
+void drawRecorder(lv_event_t* e){
+    const auto& m=*drawModel;auto p=painter(e);const uint64_t now=esp_timer_get_time()/1000000;
+    const bool recording=m.listening();char text[96];
+    const char* transport=*m.liveLines[2]?m.liveLines[2]:"蓝牙";
+    if(recording){
+        // A blinking dot and 正在录音; the link on the right.
+        p.rect(8,6,19,17,now%2?kRecorder:0x5a2a30,6);
+        p.text("正在录音",25,0,150,kRecorder);
+        if(*m.liveLines[2]){p.rect(160,6,167,13,kAccent,4);p.text(transport,172,0,223,kAccent);}
+        // A ring that breathes once a second.
+        const int r=now%2?62:57;
+        p.rect(112-r,82-r,112+r,82+r,0x2a1418,r);
+        p.rect(112-46,82-46,112+46,82+46,kRecorder,46);
+        p.text(ICON_MIC,62,70,162,0xffffff,LV_TEXT_ALIGN_CENTER,&passport_icon_font_24);
+        const unsigned long seconds=m.listenAt&&now>m.listenAt?now-m.listenAt:0;
+        if(seconds>=3600)snprintf(text,sizeof(text),"%lu:%02lu:%02lu",seconds/3600,seconds/60%60,seconds%60);
+        else snprintf(text,sizeof(text),"%02lu:%02lu",seconds/60,seconds%60);
+        p.text(text,0,148,223,kText,LV_TEXT_ALIGN_CENTER,&lv_font_montserrat_24);
+        // The file being written on the computer.
+        if(*m.liveLines[0]){fitText(text,sizeof(text)-3,m.liveLines[0],strlen(m.liveLines[0]));p.text(text,0,184,223,kMuted,LV_TEXT_ALIGN_CENTER);}
+        p.text("确认：停止并保存",0,208,223,kText,LV_TEXT_ALIGN_CENTER);
+        p.text("原声实时写入电脑 · 不限时长",0,230,223,0x5f7f94,LV_TEXT_ALIGN_CENTER);
+        return;
+    }
+    // Ready or saved: the last outcome on the left, the link on the right.
+    const bool failed=m.livePhase==LivePhase::Error||!strcmp(m.liveValue,"fail");
+    if(failed)p.text(*m.liveState?m.liveState:"未连接电脑助手",0,0,223,kMemoRed);
+    else if(!m.bridgeAlive)p.text("未连接电脑助手",0,0,223,kMemoRed);
+    else if(!strcmp(m.liveValue,"saved"))p.text("已保存到电脑",0,0,150,kAccent);
+    else p.text("录音保存在电脑上",0,0,165,kMuted);
+    if(!failed&&m.bridgeAlive&&*m.liveLines[2]){p.rect(170,6,177,13,kAccent,4);p.text(transport,182,0,223,kAccent);}
+    p.rect(112-46,72-46,112+46,72+46,0x2a1418,46);
+    p.rect(112-38,72-38,112+38,72+38,kRecorder,38);
+    p.text(ICON_MIC,62,60,162,0xffffff,LV_TEXT_ALIGN_CENTER,&passport_icon_font_24);
+    p.text("按确认开始录音",0,126,223,kText,LV_TEXT_ALIGN_CENTER);
+    p.text("最长不限时 · 时长仅受电脑硬盘限制",0,148,223,0x5f7f94,LV_TEXT_ALIGN_CENTER);
+    // The last saved file, or what happens before the first one.
+    p.rect(0,178,223,254,kPanel,8);
+    if(*m.liveLines[0]){
+        p.text("上次保存",8,182,100,kMuted);
+        p.text(m.liveLines[1],100,182,215,kMuted,LV_TEXT_ALIGN_RIGHT);
+        const char* s=m.liveLines[0];const char* end=lineEnd(s,207);
+        if(*end)end=lineEnd(s,207-lv_font_get_glyph_width(LV_FONT_DEFAULT,0x2026,0));
+        fitText(text,sizeof(text)-3,s,end-s);if(*end)strcat(text,"…");
+        p.text(text,8,202,215,kText);
+        p.text(*m.liveLines[3]?m.liveLines[3]:"保存在电脑 recordings 文件夹",8,228,215,kMuted);
+    } else {
+        p.text("还没有录音",0,194,223,kMuted,LV_TEXT_ALIGN_CENTER);
+        p.text("录音经蓝牙实时存到电脑",0,216,223,0x5f7f94,LV_TEXT_ALIGN_CENTER);
+        p.text("保持电脑助手运行与蓝牙连接",0,234,223,0x5f7f94,LV_TEXT_ALIGN_CENTER);
+    }
+}
+void initRecorder(lv_obj_t* screen){
+    recorderRoot=lv_obj_create(screen);box(recorderRoot,0,35,240,257,kBg);
+    recorderView=lv_obj_create(recorderRoot);box(recorderView,8,2,224,255,kBg);lv_obj_add_event_cb(recorderView,drawRecorder,LV_EVENT_DRAW_MAIN,nullptr);
+}
+void renderRecorder(const Model& m){drawModel=&m;lv_obj_invalidate(recorderView);}
 lv_obj_t* voiceLayer(lv_obj_t* parent,const char* const* notes){
     auto* layer=lv_obj_create(parent);box(layer,8,2,224,255,kBg);visible(layer,false);
     lv_obj_add_event_cb(layer,[](lv_event_t* e){auto p=painter(e);const auto* notes=static_cast<const char* const*>(lv_event_get_user_data(e));
@@ -3661,6 +3761,7 @@ void uiInit() {
     else if(guiApp==App::Voice)initVoice(screen);
     else if(guiApp==App::Walkie)initWalkie(screen);
     else if(guiApp==App::Dictation)initDictation(screen);
+    else if(guiApp==App::Recorder)initRecorder(screen);
     else if(guiApp==App::Settings){
         // Status card (icon + main value) above a details card. Only text pages pay for it:
         // the 22 KiB pool must keep room for the pomodoro's rotated layers.
@@ -3825,6 +3926,7 @@ void uiRender(const Runtime& runtime) {
     } else if(app==App::Hot){renderHot(model);
     } else if(app==App::Memo){renderMemo(model);
     } else if(app==App::Dictation){renderDictation(model);
+    } else if(app==App::Recorder){renderRecorder(model);
     } else if(app==App::Wheel){renderWheel(model);
     } else if(app==App::Book){renderBook(model);
     } else if(app==App::Score){renderScore(model);
@@ -3964,7 +4066,7 @@ unsigned uiFlushPixels(){return flushPixels.load();}
 unsigned uiFlushMicros(){return flushMicros.load();}
 unsigned uiMemoryPeak(){return uiPeak.load();}
 // Whether the page itself moves; a footer too long for the bar only scrolls itself (uiAnimate).
-bool bodyAnimating(const Runtime& runtime) {return runtime.power(esp_timer_get_time()/1000000)==Power::Awake&&((runtime.active()==App::Morse&&(runtime.model.page.morse.tab==0||runtime.model.page.morse.tab==3)&&runtime.model.page.morse.playing(static_cast<uint32_t>(esp_timer_get_time()/1000)))||runtime.active()==App::Alert||(runtime.active()==App::Torch&&esp_timer_get_time()/1000000-runtime.model.torchChanged<3)||(runtime.active()==App::Stopwatch&&runtime.model.swRunning)||(runtime.active()==App::News&&*runtime.model.liveLines[0])||runtime.active()==App::Sound||(runtime.active()==App::Memo&&(runtime.model.listening()||(runtime.model.memoSavedAt&&esp_timer_get_time()/1000000-runtime.model.memoSavedAt<5)))||((runtime.active()==App::Status||runtime.active()==App::Translate)&&runtime.model.listening())||(runtime.active()==App::Todo&&(runtime.model.listening()||runtime.model.todoRinging))||((runtime.active()==App::Ledger||runtime.active()==App::Health||runtime.active()==App::Calc||runtime.active()==App::Voice||runtime.active()==App::Alarm||runtime.active()==App::Countdown||speaksToo(runtime.active()))&&runtime.model.listening())||(runtime.active()==App::Wheel&&(runtime.model.listening()||(runtime.model.wheelSpunAt&&uint64_t(esp_timer_get_time())-runtime.model.wheelSpunAt<Model::kWheelSpin+500000)))||(runtime.active()==App::Dictation&&(runtime.model.listening()||(runtime.model.dictationAt&&esp_timer_get_time()/1000000-runtime.model.dictationAt<5)))||*runtime.model.pairingCode||(runtime.model.live&&runtime.model.livePhase==LivePhase::Loading&&runtime.active()!=App::Home&&runtime.active()!=App::Focus&&runtime.active()!=App::Menu&&runtime.active()!=App::Settings&&runtime.active()!=App::Words&&!keepsContent(runtime.active(),runtime.model)));}
+bool bodyAnimating(const Runtime& runtime) {return runtime.power(esp_timer_get_time()/1000000)==Power::Awake&&((runtime.active()==App::Morse&&(runtime.model.page.morse.tab==0||runtime.model.page.morse.tab==3)&&runtime.model.page.morse.playing(static_cast<uint32_t>(esp_timer_get_time()/1000)))||runtime.active()==App::Alert||(runtime.active()==App::Torch&&esp_timer_get_time()/1000000-runtime.model.torchChanged<3)||(runtime.active()==App::Stopwatch&&runtime.model.swRunning)||(runtime.active()==App::News&&*runtime.model.liveLines[0])||runtime.active()==App::Sound||(runtime.active()==App::Memo&&(runtime.model.listening()||(runtime.model.memoSavedAt&&esp_timer_get_time()/1000000-runtime.model.memoSavedAt<5)))||((runtime.active()==App::Status||runtime.active()==App::Translate)&&runtime.model.listening())||(runtime.active()==App::Todo&&(runtime.model.listening()||runtime.model.todoRinging))||((runtime.active()==App::Ledger||runtime.active()==App::Health||runtime.active()==App::Calc||runtime.active()==App::Voice||runtime.active()==App::Alarm||runtime.active()==App::Countdown||speaksToo(runtime.active()))&&runtime.model.listening())||(runtime.active()==App::Wheel&&(runtime.model.listening()||(runtime.model.wheelSpunAt&&uint64_t(esp_timer_get_time())-runtime.model.wheelSpunAt<Model::kWheelSpin+500000)))||(streamsMicrophone(runtime.active())&&(runtime.model.listening()||(runtime.model.dictationAt&&esp_timer_get_time()/1000000-runtime.model.dictationAt<5)))||*runtime.model.pairingCode||(runtime.model.live&&runtime.model.livePhase==LivePhase::Loading&&runtime.active()!=App::Home&&runtime.active()!=App::Focus&&runtime.active()!=App::Menu&&runtime.active()!=App::Settings&&runtime.active()!=App::Words&&!keepsContent(runtime.active(),runtime.model)));}
 bool uiAnimating(const Runtime& runtime) {return bodyAnimating(runtime)||((footerScrolling||listMarquee)&&runtime.power(esp_timer_get_time()/1000000)==Power::Awake);}
 void uiCapture(const char* name) {
 #ifdef PASSPORT_DEVICE

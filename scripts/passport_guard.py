@@ -104,6 +104,7 @@ class Guard:
         self.idle=idle;self.awake=awake or Awake();self.now=now;self.locked=locked;self.locked_at=0;self.woken=False
         self.distance,self.delay,self.keep,self.wake_back=1,1,2,1
         self.samples=[];self.phase=WAITING;self.below_since=None;self.above_since=None;self.reading=None
+        self.ever_read=False  # never mistake an unsupported RSSI reader for "you walked away"
         self.last_nudge=0;self.locks=0;self.events=[]
 
     @property
@@ -133,6 +134,7 @@ class Guard:
             if value is None:self.samples=[]
             else:self.samples=(self.samples+[value])[-5:]
             self.reading=statistics.median(self.samples) if self.samples else None
+        if self.reading is not None:self.ever_read=True
         line=self.line()
         if self.phase==LOCKED:
             # Back when the signal stays above the line, with a margin, for three seconds: light the screen once.
@@ -148,6 +150,8 @@ class Guard:
             if not still:self.phase=WAITING;self.above_since=None
         if self.phase==LOCKED:pass
         elif value=='usb':self.below_since=None;self.phase=USB
+        elif self.reading is None and not self.ever_read:
+            self.below_since=None;self.phase=WAITING  # no signal reading at all: wait, never lock on opening
         else:
             if self.reading is None or self.reading<line:
                 self.below_since=self.below_since or now

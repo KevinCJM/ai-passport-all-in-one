@@ -497,6 +497,9 @@ int bleStop() {
     else {
     if (!bt) return 0;
     if (!bleReady) return -5; // Preserve an owner whose startup is unfinished.
+    // Active scanning allocates controller/NimBLE RX buffers; stop it before deinit so the
+    // following native task (Chat's 32 KiB stack, Translate's TLS) gets contiguous heap back.
+    if(scanning){ble_gap_disc_cancel();scanning=false;}
     dictationBle.cancel(); bt=false; ble_gap_adv_stop();
     const int rc=nimble_port_stop(); if (rc) { bt=true; return rc; }
     if(wifiInitialized)wifiPowerSave();
@@ -615,18 +618,26 @@ int contentRequest(const char* path,char* output,size_t size){
 void sonarTick(){
     const bool wanted=runtime.active()==App::Sonar&&bt&&bleReady;
     if(wanted&&!scanning){
+        // Windows/Intel adapters do not BLE-advertise while connected; the computer link's RSSI comes from
+        // /rssi, not from this scan. Keep the original 30/60 duty cycle so active scanning does not eat the
+        // NimBLE RX buffers and contiguous heap that Chat/Translate need right after leaving 离座锁屏.
         ble_gap_disc_params params{};params.itvl=0x60;params.window=0x30;params.filter_duplicates=0;  // active scan: names come in scan responses
         scanning=!ble_gap_disc(addressType,BLE_HS_FOREVER,&params,gapEvent,nullptr);
     }
     if(!wanted&&scanning){if(bt)ble_gap_disc_cancel();scanning=false;}
     static uint64_t copied;const uint64_t now=esp_timer_get_time()/1000000;auto& m=runtime.model;
-    if(!wanted||now==copied)return;
-    copied=now;
+    // The peer's link RSSI is the only distance signal for computers (Windows does not BLE-advertise while
+    // connected), so keep it fresh once a second on every page, not only when 蓝牙声纳 is open.
+    if(now!=copied){
+        copied=now;
+        if(bt&&bleReady){int8_t rssi=0;m.sonarPeerRssi=linked&&!ble_gap_conn_rssi(connHandle,&rssi)?rssi:0;}
+        else m.sonarPeerRssi=0;
+    }
+    if(!wanted)return;
     portENTER_CRITICAL(&sonarMux);
-    for(unsigned i=0;i<sonarSeenCount;)if(now-sonarSeen[i].seen>30)sonarSeen[i]=sonarSeen[--sonarSeenCount];else ++i;  // gone for 30 s
+    for(unsigned i=0;i<sonarSeenCount;)if(now-sonarSeen[i].seen>45)sonarSeen[i]=sonarSeen[--sonarSeenCount];else ++i;  // gone for 45 s
     memcpy(m.sonar.data(),sonarSeen,sizeof(sonarSeen));m.sonarCount=sonarSeenCount;
     portEXIT_CRITICAL(&sonarMux);
-    int8_t rssi=0;m.sonarPeerRssi=linked&&!ble_gap_conn_rssi(connHandle,&rssi)?rssi:0;
 }
 // 语音记账: the computer's assistant hands back what it saved ({"ack":[[id,rev],...],"month":[out,in,yyyymm]}) and
 // gets the entries it has not got yet.
@@ -704,6 +715,8 @@ int companionRequest(const char* raw,char* output,size_t size){
         return group[0]>='0'&&group[0]<='9'&&!group[1]?MenuService::catalog(group[0]-'0',output,size):400;
     }
     if(!strcmp(path->valuestring,"/status")){state(output,size);return 200;}
+    // 离座锁屏: the badge measures its own BLE link RSSI; Windows/WinRT cannot read it from the host side.
+    if(!strcmp(path->valuestring,"/rssi")){int8_t rssi=0;const bool ok=bt&&linked&&!ble_gap_conn_rssi(connHandle,&rssi);snprintf(output,size,"{\"rssi\":%d}",ok?int(rssi):0);return 200;}
     if(!strncmp(path->valuestring,"/content/",9))return contentRequest(path->valuestring,output,size);
     if(!strcmp(path->valuestring,"/events")){board::nextEvent(output,size);return 200;}
     if(!strcmp(path->valuestring,"/app_state"))return live.snapshotJson(output,size)?200:500;
@@ -724,7 +737,7 @@ int companionRequest(const char* raw,char* output,size_t size){
     if(!strcmp(path->valuestring,"/command")){
         const auto* name=cJSON_GetObjectItemCaseSensitive(data,"command");const auto* id=cJSON_GetObjectItemCaseSensitive(data,"id");
         if(!cJSON_IsString(name)||!cJSON_IsNumber(id)||id->valuedouble<1||id->valuedouble>4294967295.0||id->valuedouble!=static_cast<unsigned>(id->valuedouble))return 400;
-        const char* allowed[]={"up","down","ok","back","settings","wake","voice","refresh_service","status_labels","countdowns","qr_code"};bool valid=false;
+        const char* allowed[]={"up","down","ok","back","ap_on","ap_off","settings","wake","voice","refresh_service","status_labels","countdowns","qr_code"};bool valid=false;
         for(auto* value:allowed)valid|=!strcmp(name->valuestring,value);
         valid|=!strncmp(name->valuestring,"train:",6)&&strlen(name->valuestring)<sizeof(Command::name);  // 高铁查询: a train typed on the computer
         if(!valid||!saveContent(name->valuestring,data))return 400;
@@ -803,6 +816,10 @@ int execute(const char* name) {
     // 语音输入: Confirm starts and ends speaking; on the error screen it reconnects instead (LiveServices).
     if(previous==App::Dictation && !strcmp(name,"ok") && runtime.model.livePhase!=LivePhase::Error) return dictationBle.toggle(runtime.generation());
     if(previous==App::Dictation && !strcmp(name,"back")) dictationBle.cancel();
+    // 录音机: once the computer is ready, Confirm starts and stops a recording with no time limit (until the
+    // battery or the disk runs out); Back ends it and saves what was recorded so far.
+    if(previous==App::Recorder && !strcmp(name,"ok") && runtime.model.livePhase==LivePhase::Ready) return dictationBle.toggle(runtime.generation(),true);
+    if(previous==App::Recorder && !strcmp(name,"back")) dictationBle.cancel();
     // Its shortcuts on the computer's input line: Up presses Return, Down deletes the whole line (between phrases).
     if(previous==App::Dictation && (!strcmp(name,"up")||!strcmp(name,"down"))){
         runtime.wake(now);
@@ -865,8 +882,8 @@ int execute(const char* name) {
 #ifdef PASSPORT_DEVICE
         if(previous==App::Noise&&!board::setVolume(runtime.model.volume)){runtime.model.volume=board::volume();return -10;}
 #endif
-        // WorkBuddy 伴生控制台: a long Up on its three main views enters WiFi setup, like the reference firmware's manual.
-        if(previous==App::WorkBuddy&&!strcmp(name,"ap_on")&&runtime.model.page.wb.view<=2){
+        // WorkBuddy 伴生控制台: a long Up on its four main views enters WiFi setup, like the reference firmware's manual.
+        if(previous==App::WorkBuddy&&!strcmp(name,"ap_on")&&runtime.model.page.wb.view<=3){
 #ifdef PASSPORT_DEVICE
             runtime.key(Key::OpenSettings,now);runtime.model.settingsPage=SettingsPage::Wifi;board::setBrightness(settings.brightness);
 #endif
@@ -905,8 +922,8 @@ int execute(const char* name) {
     else if (!strcmp(name,"usb_disconnect")) { runtime.connection(false,now);pppLink.linkLost();return 0; }
     else if (!strcmp(name,"ap_on")) {
 #ifdef PASSPORT_DEVICE
-        // WorkBuddy 伴生控制台: only its three main views take a long Up to WiFi setup; the approval page uses it to scroll.
-        if(previous==App::WorkBuddy&&runtime.model.page.wb.view>2)return 0;
+        // WorkBuddy 伴生控制台: only its four main views take a long Up to WiFi setup; the approval page uses it to scroll.
+        if(previous==App::WorkBuddy&&runtime.model.page.wb.view>3)return 0;
         if(previous!=App::Home&&previous!=App::Menu&&previous!=App::Settings&&previous!=App::WorkBuddy)return -4;
         runtime.key(Key::OpenSettings,now);runtime.model.settingsPage=SettingsPage::Wifi;board::setBrightness(settings.brightness);
 #endif
@@ -1329,7 +1346,7 @@ extern "C" void app_main() {
             if(joinActive&&station){joinActive=false;runtime.rememberWifi(joinTarget.ssid,joinTarget.password);memset(&joinTarget,0,sizeof(joinTarget));dirty=true;}
             const bool idle=!station&&!wifiConnecting&&!wifiRetryBudget&&!wifiRetryAt;
             if(joinActive&&idle){joinActive=false;memset(&joinTarget,0,sizeof(joinTarget));}
-            const bool quiet=runtime.model.voiceBusy()||shown==App::Wifi||shown==App::Motion||shown==App::Slides||shown==App::Dictation||shown==App::Walkie;
+            const bool quiet=runtime.model.voiceBusy()||shown==App::Wifi||shown==App::Motion||shown==App::Slides||shown==App::Dictation||shown==App::Recorder||shown==App::Walkie;
             if(idle&&wifiInitialized&&!board::provisioning()&&!wifiPending&&!autoScanning&&*settings.wifiSsid&&!quiet&&clock>=nextAutoScan
                &&runtime.power(clock/1000000)==Power::Awake){
                 nextAutoScan=clock+60000000;wifi_scan_config_t config{};autoScanDone=false;

@@ -47,7 +47,7 @@ bool AudioPipe::start(App app,uint32_t generation,bool native,uint32_t nativeRat
     void* kept=nullptr;int keptResult=0;unsigned keptFree=0;
     if(app==App::Chat&&encoder_&&encoderGeneration_==generation){kept=encoder_;keptResult=encoderResult.load();keptFree=encoderFree.load();encoder_=nullptr;}
     if(!stop()) { if(kept)encoder_=kept; return false; }
-    if(app!=App::Chat && app!=App::Dictation && app!=App::Radio) { if(kept)esp_opus_enc_close(kept); return true; }
+    if(app!=App::Chat && !streamsMicrophone(app) && app!=App::Radio) { if(kept)esp_opus_enc_close(kept); return true; }
     if(!stopped_) stopped_=xSemaphoreCreateBinary();
     if(!stopped_) { if(kept)esp_opus_enc_close(kept); return false; }
     mode_=app; generation_=generation; pending_=0; stopping_=false;encoderResult=kept?keptResult:0;encoderFree=kept?keptFree:0;encoderBitrate=24000;
@@ -62,8 +62,8 @@ bool AudioPipe::start(App app,uint32_t generation,bool native,uint32_t nativeRat
     else if(app==App::Radio){inputSize_=3072;outputSize_=4613;}
     else{inputSize_=kBuffer;outputSize_=kDecoded+5;}
     (void)nativeRate;
-    const bool needsSocket=app!=App::Dictation||board::usbConnected();
-    if(app==App::Dictation){inputSize_=256;outputSize_=256;dictationBle.usbOutput([](void* context,uint8_t type,const uint8_t* data,size_t size){return static_cast<AudioPipe*>(context)->send(type,data,size);},this);}
+    const bool needsSocket=!streamsMicrophone(app)||board::usbConnected();
+    if(streamsMicrophone(app)){inputSize_=256;outputSize_=256;dictationBle.usbOutput([](void* context,uint8_t type,const uint8_t* data,size_t size){return static_cast<AudioPipe*>(context)->send(type,data,size);},this);}
 #else
     (void)native;(void)nativeRate;
     const bool needsSocket=true;
@@ -74,7 +74,7 @@ bool AudioPipe::start(App app,uint32_t generation,bool native,uint32_t nativeRat
     if(!input_||!output_) { stop(); return false; }
     }
     #ifdef PASSPORT_DEVICE
-    if(mode_==App::Dictation)dictationBle.usbConnected(false);
+    if(streamsMicrophone(mode_))dictationBle.usbConnected(false);
     listener_=needsSocket&&!native_?board::audioListen():-1;if((needsSocket&&!native_&&listener_<0)||!board::audioOpen(app!=App::Radio,app==App::Chat&&!native_?3:2,app==App::Chat&&!native_)){stop();return false;}
     boardOpen_=true;
     deviceRecording_=false;
@@ -96,7 +96,7 @@ bool AudioPipe::start(App app,uint32_t generation,bool native,uint32_t nativeRat
     // Measured SILK stack use exceeds 23KiB; keep over 4KiB measured margin.
     #ifdef PASSPORT_DEVICE
     // Physical Opus measured 27.5KiB peak stack; retain over 4KiB margin.
-    const unsigned stack=app==App::Chat?32*1024:app==App::Dictation?8*1024:12*1024;
+    const unsigned stack=app==App::Chat?32*1024:streamsMicrophone(app)?8*1024:12*1024;
     #else
     const unsigned stack=app==App::Chat ? 28*1024 : 6*1024;
     #endif
@@ -116,7 +116,7 @@ bool AudioPipe::stop() {
         decoder_=nullptr; decoderRate_=0;
     }
     #ifdef PASSPORT_DEVICE
-    if(mode_==App::Dictation)dictationBle.usbConnected(false);
+    if(streamsMicrophone(mode_))dictationBle.usbConnected(false);
     if(socket_>=0){close(socket_);socket_=-1;}if(listener_>=0){close(listener_);listener_=-1;}if(boardOpen_){board::audioClose();boardOpen_=false;}
     #else
     if(uart_is_driver_installed(kPort)) uart_driver_delete(kPort);
@@ -270,7 +270,7 @@ void AudioPipe::prepareFailure(unsigned stage,bool count){
 }
 void AudioPipe::process(uint8_t type,size_t length) {
 #ifdef PASSPORT_DEVICE
-    if(mode_==App::Dictation&&type==12){if(!dictationBle.usbAck(input_,length))++rejected;return;}
+    if(streamsMicrophone(mode_)&&type==12){if(!dictationBle.usbAck(input_,length))++rejected;return;}
     if(mode_==App::Chat&&type==8&&length==1){diagnosticFrames_=std::min<unsigned>(input_[0],20);return;}
 #endif
     if(mode_==App::Chat && type==5 && length==1) {
@@ -353,7 +353,7 @@ void AudioPipe::process(uint8_t type,size_t length) {
         return;
     }
     if(mode_==App::Chat && type==6) { voice(length); return; }
-    if(mode_==App::Dictation && type==3 && length && !(length%2)) {
+    if(streamsMicrophone(mode_) && type==3 && length && !(length%2)) {
         if(dictationBle.recording()) { if(!dictationBle.pcm(generation_,input_,length)) ++errors; }
         else if(dictationBle.phase()==0) send(3,input_,length); // Explicit audio-only diagnostic.
         ++pcm; return;
@@ -469,7 +469,7 @@ void AudioPipe::deviceLoop() {
                     socket_ = -1;
                 } else {
                     authenticated = true;
-                    if(mode_==App::Dictation){dictationBle.usbConnected(true);send(13,nullptr,0);}
+                    if(streamsMicrophone(mode_)){dictationBle.usbConnected(true);send(13,nullptr,0);}
                     headerUsed = payloadUsed = 0;
                 }
             }
@@ -482,7 +482,7 @@ void AudioPipe::deviceLoop() {
             size_t wanted = headerUsed < 9 ? 9 - headerUsed : length - payloadUsed;
             const int n = wanted ? recv(socket_, destination, wanted, MSG_DONTWAIT) : -1;
             if (n == 0) {
-                if(mode_==App::Dictation)dictationBle.usbConnected(false);
+                if(streamsMicrophone(mode_))dictationBle.usbConnected(false);
                 close(socket_);
                 socket_ = -1;
                 headerUsed = payloadUsed = 0;
@@ -515,7 +515,7 @@ void AudioPipe::deviceLoop() {
                     headerUsed = payloadUsed = 0;
                 }
             } else if (errno != EAGAIN && errno != EWOULDBLOCK) {
-                if(mode_==App::Dictation)dictationBle.usbConnected(false);
+                if(streamsMicrophone(mode_))dictationBle.usbConnected(false);
                 close(socket_);
                 socket_ = -1;
                 deviceRecording_ = false;
@@ -524,7 +524,7 @@ void AudioPipe::deviceLoop() {
         // Capture uses a separate frame: a partial network payload remains untouched.
         for (unsigned budget = 0; budget < 3 && board::microphone(frame.mic, frame.reference);
              ++budget) {
-            if (mode_ == App::Dictation) {
+            if (streamsMicrophone(mode_)) {
                 if (dictationBle.recording() &&
                     !dictationBle.pcm(generation_, reinterpret_cast<const uint8_t *>(frame.mic),
                                       sizeof(frame.mic)))

@@ -2588,5 +2588,11 @@
  "扬声器无法打开": "Speaker can't open",
  "音量 %u%%  ·  在系统设置调整": "Volume %u%%  ·  change in Settings",
  "上下：翻看 / 切换  |  确认：返回列表": "Up/Down: scroll / switch  |  OK: back to list",
- "%s（代码 %d）": "%s (code %d)"
+ "%s（代码 %d）": "%s (code %d)",
+ "菜单·录音机": "Recorder",
+ "录音机": "Recorder",
+ "录音": "Record",
+ "正在录音": "Recording",
+ "准备录音": "Ready to record",
+ "正在保存，请稍候": "Saving…"
 }

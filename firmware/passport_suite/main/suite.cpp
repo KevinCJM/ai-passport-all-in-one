@@ -85,6 +85,7 @@ constexpr Profile kProfiles[] = {
     {"netease", "网易云", 0, true, false},
     {"workbuddy", "WorkBuddy", 0, false, false, "WB"},
     {"ximalaya", "喜马拉雅", 0, true, false},
+    {"recorder", "录音机", 0, false, false},
 };
 static_assert(std::size(kProfiles) == static_cast<unsigned>(App::Count));
 }
@@ -459,8 +460,8 @@ bool Runtime::longKey(bool up, uint64_t now) {
     if (active_ == App::WorkBuddy) {
         const auto& v = m.page.wb;
         m.lastNotice[0] = 0;
-        if (v.view == 3) { if (up) m.wbScroll = m.wbScroll >= 6 ? 0 : uint8_t(m.wbScroll + 1); else copy(m.wbOp, "deny"); }
-        else if (v.view == 4) { if (up) { if (v.multi && v.ans) snprintf(m.wbOp, sizeof(m.wbOp), "mask:%u", unsigned(m.wbMask & 0x3f)); } else copy(m.wbOp, "skip"); }
+        if (v.view == 4) { if (up) m.wbScroll = m.wbScroll >= 6 ? 0 : uint8_t(m.wbScroll + 1); else copy(m.wbOp, "deny"); }
+        else if (v.view == 5) { if (up) { if (v.multi && v.ans) snprintf(m.wbOp, sizeof(m.wbOp), "mask:%u", unsigned(m.wbMask & 0x3f)); } else copy(m.wbOp, "skip"); }
         return true;
     }
     // 电子书: long Up/Down make the text larger/smaller; the page starts where it did.
@@ -1652,6 +1653,7 @@ Result Runtime::switchTo(App target, bool failAlloc, bool failStart) {
     if (target == App::Podcast) model.podcastPlayer = model.podcastEpisodes = false;
     if (target == App::Netease) { model.neteaseRow = 0; model.neteaseOp[0] = 0; model.page.netease = {}; }
     if (target == App::Ximalaya) { model.ximalayaRow = 0; model.ximalayaBase = 0; model.ximalayaOp[0] = 0; model.page.ximalaya = {}; }
+    if (target == App::Recorder) { model.listenAt = 0; model.dictationAt = 0; }
     if (target == App::WorkBuddy) { model.wbRow = model.wbScroll = model.wbMask = 0; model.wbOp[0] = 0; model.page.wb = {}; }
     if (target == App::Radio || target == App::Podcast) { model.mediaTimer = 0; model.mediaUntil = 0; }
     if (target == App::Radio) model.radioList = model.radioPlay = model.radioArea = 0;
@@ -2289,17 +2291,17 @@ void Runtime::key(Key key, uint64_t now) {
         // WorkBuddy 伴生控制台: keys only move the local selection and queue an operation for the link task (wbOp);
         // the computer's state and view come back in page.wb.
         auto& m = model; const auto& v = m.page.wb;
-        if (v.view <= 2) {
+        if (v.view <= 3) {
             if (key == Key::Up || key == Key::Down) {
-                snprintf(m.wbOp, sizeof(m.wbOp), "page:%u", (unsigned(v.view) + (key == Key::Up ? 2u : 1u)) % 3u);
+                snprintf(m.wbOp, sizeof(m.wbOp), "page:%u", (unsigned(v.view) + (key == Key::Up ? 3u : 1u)) % 4u);
                 m.wbRow = 0; m.wbScroll = 0;
-            } else if (key == Key::Confirm && (v.view == 1 || v.view == 2)) {
+            } else if (key == Key::Confirm && (v.view == 2 || v.view == 3)) {
                 copy(m.wbOp, "page:0"); m.wbRow = 0; m.wbScroll = 0;
             }
-        } else if (v.view == 3) {
+        } else if (v.view == 4) {
             if (key == Key::Up || key == Key::Down) { m.wbRow ^= 1; m.wbScroll = 0; }
             else if (key == Key::Confirm) copy(m.wbOp, m.wbRow ? "deny" : "approve");
-        } else if (v.view == 4) {
+        } else if (v.view == 5) {
             if (key == Key::Up || key == Key::Down) {
                 if (v.optCount) m.wbRow = uint8_t((m.wbRow + (key == Key::Up ? v.optCount - 1 : 1)) % v.optCount);
             } else if (key == Key::Confirm && v.ans && v.optCount) {
@@ -2585,7 +2587,7 @@ Power Runtime::automaticPower(uint64_t now) const {
     // 对讲机 listens on its page, and on every page with 后台接收对讲 on.
     // White noise plays on too, and a snoozed alarm or a running countdown must still be awake to ring.
     // On USB with 连电脑时常亮 off only the screen goes dark: deep sleep would drop the computer link.
-    if (connected_ || ((active_ == App::Radio || active_ == App::Podcast) && model.mediaPlaying) || (active_ == App::Noise && model.noisePlaying) || model.alarmSnooze || model.timerEnd || model.focusRunning || model.swRunning || active_ == App::Motion || active_ == App::Guard || ((active_ == App::Slides || active_ == App::Dictation) && model.bleConnected)
+    if (connected_ || ((active_ == App::Radio || active_ == App::Podcast) && model.mediaPlaying) || (active_ == App::Noise && model.noisePlaying) || model.alarmSnooze || model.timerEnd || model.focusRunning || model.swRunning || active_ == App::Motion || active_ == App::Guard || ((active_ == App::Slides || active_ == App::Dictation || active_ == App::Recorder) && model.bleConnected)
         || ((active_ == App::Home || active_ == App::Menu) && model.wakeWord) || model.walkieListen || active_ == App::Walkie) return Power::ScreenOff;
 #ifdef PASSPORT_DEVICE
     // WorkBuddy 伴生控制台: while its link task is up (WiFi joined), only the screen goes dark so the computer can

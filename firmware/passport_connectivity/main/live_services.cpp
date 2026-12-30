@@ -665,8 +665,8 @@ bool LiveServices::tick(uint64_t now) {
                 if(n<model.mediaCount)model.mediaCount=static_cast<uint8_t>(n);
             }
             // 语音笔记 and 语音输入 (whose computer reports it): the recording screen times from the start of listening.
-            if(((message.native&&(keepsListening(active)||speaksOnce(active)||speaksToo(active)||active==App::Voice))||active==App::Dictation)&&model.listening()&&!wasListening)model.listenAt=now;
-            if(active==App::Dictation&&wasBusy&&!model.voiceBusy())model.dictationAt=now;
+            if(((message.native&&(keepsListening(active)||speaksOnce(active)||speaksToo(active)||active==App::Voice))||streamsMicrophone(active))&&model.listening()&&!wasListening)model.listenAt=now;
+            if(streamsMicrophone(active)&&wasBusy&&!model.voiceBusy())model.dictationAt=now;
             if(active==App::Radio||active==App::Podcast)model.mediaPlaying=cJSON_IsTrue(field(json,"playing"));
             if(active==App::Podcast){
                 auto& m=model;const auto* p=field(json,"podcast");
@@ -963,7 +963,7 @@ bool LiveServices::tick(uint64_t now) {
     if(now!=renderedAt_) {
         renderedAt_=now; renderLocal(now);
         // A running 倒计时 shows in the status bar on every page.
-        if(model.timerEnd||active==App::Home||active==App::Focus||active==App::Slides||active==App::Countdown||active==App::Sonar||active==App::Noise||active==App::Alarm||(active==App::Memo&&(model.listening()||model.memoSavedAt+5>now))||((speaksOnce(active)||speaksToo(active)||active==App::Translate||active==App::Voice)&&model.listening())||(active==App::Dictation&&(model.listening()||model.dictationAt+5>now))) dirty=true;
+        if(model.timerEnd||active==App::Home||active==App::Focus||active==App::Slides||active==App::Countdown||active==App::Sonar||active==App::Noise||active==App::Alarm||(active==App::Memo&&(model.listening()||model.memoSavedAt+5>now))||((speaksOnce(active)||speaksToo(active)||active==App::Translate||active==App::Voice)&&model.listening())||(active==App::Dictation&&(model.listening()||model.dictationAt+5>now))||(active==App::Recorder&&model.listening())) dirty=true;
     }
     focusRemaining_=model.focusRemaining; focusRunning_=model.focusRunning; focusFinished_=model.focusFinished;
     focusPhase_=model.focusPhase;focusRounds_=model.focusRounds;focusDuration_=model.focusDuration;
@@ -972,11 +972,11 @@ bool LiveServices::tick(uint64_t now) {
     const bool hostMissing=!hostContact_.load()||now>hostContact_.load()+5;
     model.bridgeAlive=!hostMissing;
     if(needsHost){
-        const char* stage=active==App::Chat?"云端连接中":active==App::Dictation?(usb_?"USB 连接中":"蓝牙连接中"):active==App::Monitor?"读取电脑状态":active==App::Guard?"正在连接电脑":"天气更新中";
+        const char* stage=active==App::Chat?"云端连接中":streamsMicrophone(active)?(usb_?"USB 连接中":"蓝牙连接中"):active==App::Monitor?"读取电脑状态":active==App::Guard?"正在连接电脑":"天气更新中";
         const bool computerLinked=usb_||model.bleConnected||bleReady_;
         const char* hint=computerConnectionHint(usb_,model.bleConnected||bleReady_,!hostMissing);
         if(hint)stage=hint;
-        else if(active==App::Dictation&&(bleReady_||usb_))stage="准备语音输入";
+        else if(streamsMicrophone(active)&&(bleReady_||usb_))stage=active==App::Recorder?"准备录音":"准备语音输入";
         copy(model.connectionState,stage);
         if(hostMissing||!computerLinked){if(!loadingAt_)loadingAt_=now;if(model.livePhase!=LivePhase::Error)model.livePhase=LivePhase::Loading;}
         if(hostWasMissing_&&!hostMissing&&computerLinked&&!pending_)request("enter");

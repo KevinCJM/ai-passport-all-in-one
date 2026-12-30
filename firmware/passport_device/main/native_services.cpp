@@ -243,8 +243,9 @@ void NativeServices::poll(){
         if(xTaskCreate(run,"native_online",stack,this,3,&task_)!=pdPASS){
             task_=nullptr;
             // NimBLE's deleted task stack is reclaimed by the idle task.
-            // 3 s: BLE's host stack and a just-ended tool task's stack come back only once the idle task reclaims them.
-            if(esp_timer_get_time()-pendingSince_<3000000){if(!memoryWaiting_){publish(current_,"正在释放连接资源","loading");memoryWaiting_=true;}}
+            // 6 s: after a BLE connection + active scan + codec handover, NimBLE's host stack and the just-ended
+            // tool task's stack come back only once the idle task reclaims them; 3 s was too tight after 离座锁屏.
+            if(esp_timer_get_time()-pendingSince_<6000000){if(!memoryWaiting_){publish(current_,"正在释放连接资源","loading");memoryWaiting_=true;}}
             else{pendingReady_=false;error_=ESP_ERR_NO_MEM;publish(current_,"内存不足","error");}
         }else{pendingReady_=false;busy_=true;memoryWaiting_=false;error_=0;if(current_.app==App::Chat||transcribing()){voiceFrom=pendingSince_;for(auto& v:voiceMs)v=-1;stamp(0);logVoice("开始",transcribing()?"语音":"聊天");}}
     }

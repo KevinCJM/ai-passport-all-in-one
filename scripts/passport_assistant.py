@@ -22,7 +22,7 @@ from passport_identity import paired_port
 from passport_paths import helper, user_data, PACKAGED
 from passport_i18n import T
 
-VERSION='0.1.35-preview'
+VERSION='0.1.40-preview'
 LABEL='local.ai-passport.assistant'
 WINDOWS=sys.platform=='win32'
 UI_PORT=8768
@@ -87,6 +87,7 @@ def features(deps):
     """The window's / page's 电脑功能 rows: (key, name, ok True/False/None while checking, detail)."""
     rows=[('voice','语音输入',bool(deps.get('voice')) if 'voice' in deps else None,
            '小智识别，文字粘贴到光标处' if deps.get('voice') else '编码组件不可用，请重新安装助手' if 'voice' in deps else '正在检查'),
+          ('recorder','录音机',True,'胸牌麦克风经蓝牙直接存成电脑上的 WAV，时长只受硬盘限制'),
           ]
     if WINDOWS:return rows
     checked=all(isinstance(deps.get(k),bool) for k in ('accessibility','post_event_access'))
