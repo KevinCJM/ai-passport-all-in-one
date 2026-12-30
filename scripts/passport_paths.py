@@ -11,6 +11,11 @@ ROOT = Path(__file__).resolve().parents[1]
 RESOURCES = Path(getattr(sys, '_MEIPASS', ROOT))
 
 
+def app_folder():
+    """The folder that holds the running assistant (next to the exe when packaged, repo root in development)."""
+    return Path(sys.executable).resolve().parent if PACKAGED else ROOT
+
+
 def private_folder(path):
     """Creates a folder for this user only. Windows: with the default mode, inheriting AppData's access list (this user,
     SYSTEM, administrators); Python turns 0o700 there into a list without the user, so what the assistant once made
@@ -77,14 +82,5 @@ def ffmpeg():
     return found
 
 
-def codex_command():
-    # Only discover the user's own installation; never install or bundle Codex.
-    candidates = [Path('/Applications/Codex.app/Contents/Resources/codex'),
-                  Path.home() / 'Applications/Codex.app/Contents/Resources/codex',
-                  Path('/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex')]
-    found = next((str(p) for p in candidates if p.is_file() and os.access(p, os.X_OK)), None)
-    found = found or shutil.which('codex')
-    if not found:
-        raise FileNotFoundError('请自行安装并登录 Codex')
     return [found]
 

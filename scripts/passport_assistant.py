@@ -19,15 +19,18 @@ import certifi
 
 from passport_computer_link import start_gateway
 from passport_identity import paired_port
-from passport_paths import access_help, helper, private_folder, repair_access, user_data, codex_command, PACKAGED
+from passport_paths import access_help, helper, private_folder, repair_access, user_data, PACKAGED
 from passport_i18n import T
 
-VERSION='0.1.31-preview'
+VERSION='0.1.46-preview'
 LABEL='local.ai-passport.assistant'
 WINDOWS=sys.platform=='win32'
 UI_PORT=8768
+CONFIG_FORMAT='ai-passport-assistant-config'
+CONFIG_VERSION=1
+CONFIG_LIMIT=64*1024
 WEB=f'http://127.0.0.1:{UI_PORT}/'
-WEB_PAGES=[('菜单自定义','menu'),('状态牌','status'),('倒数日','countdown'),('二维码','qr'),*([] if WINDOWS else [('AI 控制器','ai')]),('电子书','book'),('打开 Mac 程序' if not WINDOWS else '打开电脑程序','mac'),('模拟遥控','remote'),('诊断','diag')]
+WEB_PAGES=[('菜单自定义','menu'),('状态牌','status'),('倒数日','countdown'),('二维码','qr'),('电子书','book'),('喜马拉雅','ximalaya'),('WorkBuddy 控制台','workbuddy'),('打开 Mac 程序' if not WINDOWS else '打开电脑程序','mac'),('模拟遥控','remote'),('诊断','diag')]
 
 
 def validate_config(config):
@@ -61,8 +64,6 @@ def devices(ports):
 
 
 def dependencies():
-    try:codex_command();codex=True
-    except FileNotFoundError:codex=False
     if WINDOWS:audio={'accessibility':True,'post_event_access':True};bluetooth=None  # no permission to grant
     else:
         try:
@@ -77,7 +78,7 @@ def dependencies():
         from passport_dictation import Encoder
         Encoder().encode(bytes(1920));voice=True
     except Exception:voice=False
-    return {'voice':voice,'codex':codex,
+    return {'voice':voice,
             'accessibility':audio.get('accessibility'),'post_event_access':audio.get('post_event_access'),
             'bluetooth_allowed':None if bluetooth is None else bluetooth==3,'bluetooth_denied':bluetooth in (1,2)}
 
@@ -86,8 +87,8 @@ def features(deps):
     """The window's / page's 电脑功能 rows: (key, name, ok True/False/None while checking, detail)."""
     rows=[('voice','语音输入',bool(deps.get('voice')) if 'voice' in deps else None,
            '小智识别，文字粘贴到光标处' if deps.get('voice') else '编码组件不可用，请重新安装助手' if 'voice' in deps else '正在检查'),
-          ('codex','Codex',True if deps.get('codex') else None,
-           '已安装，可在胸牌「AI 控制器」看用量和对话' if deps.get('codex') else '未安装（可选，需自行安装并登录）' if 'codex' in deps else '正在检查')]
+          ('recorder','录音机',True,'胸牌麦克风优先经 WiFi、不可用时走蓝牙存成助手目录 recording 下的 WAV，时长只受硬盘限制'),
+          ]
     if WINDOWS:return rows
     checked=all(isinstance(deps.get(k),bool) for k in ('accessibility','post_event_access'))
     missing=([] if not checked or (deps['accessibility'] and deps['post_event_access']) else ['辅助功能'])+(['蓝牙'] if deps.get('bluetooth_denied') else [])
@@ -105,8 +106,10 @@ class Controller:
         self.path=self.directory/'device.json';self.factory=device_factory;self.device=None;self.http=None
         self.stop=threading.Event();self.enabled=True;self.lock=threading.Lock();self.pair_mac=None
         self.status='正在启动';self.error='';self.code='';self.candidates=[];self.deps={};self.thread=None;self.paired_mac=None
+        self.reconnect=False  # an imported configuration changed the pairing; step() drops the old connection first
         self.permission_state=None;self.permission_notified=False
         self.permission_polling=threading.Event();self.permission_refresh=threading.Event()
+        self.wb_console=None;self._wb_lock=threading.Lock()  # embedded WorkBuddy companion console (passport_workbuddy_bridge)
 
     def permission_event(self):
         if not all(isinstance(self.deps.get(k),bool) for k in ('accessibility','post_event_access')):
@@ -138,9 +141,75 @@ class Controller:
                     'paired':self.path.exists(),'devices':choices,'dependencies':dict(self.deps),
                     'connected':bool(self.device and time.monotonic()-self.device.last_seen<15),'web':self.http is not None}
 
+    def export_config(self):
+        """The file 导出配置文件 downloads: badge pairing plus this computer's Assistant options."""
+        device=None
+        try:device=validate_config(json.loads(self.path.read_text()))
+        except (OSError,ValueError,TypeError):pass
+        settings={'ip_location_allowed':self.ip_location_allowed()}
+        try:settings['workbuddy']=self._workbuddy(False).settings()
+        except Exception:pass  # an unavailable WorkBuddy console must not break the backup
+        config={'format':CONFIG_FORMAT,'version':CONFIG_VERSION,'exported_at':time.strftime('%Y-%m-%dT%H:%M:%S'),
+                'assistant':VERSION,'settings':settings}
+        if device is not None:config['device']=device
+        return config
+
+    def export_config_file(self,path):
+        target=Path(path);config=self.export_config()
+        with os.fdopen(os.open(target,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600),'w',encoding='utf-8') as handle:
+            json.dump(config,handle,ensure_ascii=False,indent=2);handle.write('\n');handle.flush();os.fsync(handle.fileno())
+        try:target.chmod(0o600)
+        except OSError:pass
+        return config
+
+    def import_config_data(self,data):
+        """Import an exported configuration or a legacy device.json; every check runs before anything is written."""
+        if isinstance(data,str):
+            try:data=json.loads(data)
+            except ValueError:raise ValueError('配置文件无效')
+        if not isinstance(data,dict):raise ValueError('配置文件无效')
+        if 'format' in data:
+            if data.get('format')!=CONFIG_FORMAT:raise ValueError('配置文件无效')
+            version=data.get('version',CONFIG_VERSION)
+            if not isinstance(version,int) or isinstance(version,bool) or version<1:raise ValueError('配置文件无效')
+            if version>CONFIG_VERSION:raise ValueError('配置文件不兼容，请更新小助手')
+        device=None
+        if 'device' in data:
+            device=data['device']
+            if not isinstance(device,dict):raise ValueError('配置文件无效')
+            try:validate_config(device)
+            except ValueError:raise ValueError('配对信息无效，请重新配对')
+        elif 'mac' in data or 'api_token' in data:
+            device=data  # a legacy device.json dropped on the importer
+            try:validate_config(device)
+            except ValueError:raise ValueError('配对信息无效，请重新配对')
+        settings=None;wb_settings=None
+        if 'settings' in data:
+            settings=data['settings']
+            if not isinstance(settings,dict):raise ValueError('配置文件无效')
+            if 'ip_location_allowed' in settings and not isinstance(settings['ip_location_allowed'],bool):raise ValueError('配置文件无效')
+            if 'workbuddy' in settings:
+                from passport_workbuddy_bridge import validate_settings
+                wb_settings=validate_settings(settings['workbuddy'])
+        imported={'device':False,'settings':False}
+        if device is not None:
+            save_config(self.path,device);self.reconnect=True;self.pair_mac=None;imported['device']=True
+        if settings is not None and 'ip_location_allowed' in settings:
+            self.allow_ip_location(settings['ip_location_allowed']);imported['settings']=True
+        if wb_settings is not None:
+            self._workbuddy(False).apply_settings(wb_settings);imported['settings']=True
+        self.error=''
+        return imported
+
+    def import_config_file(self,path):
+        path=Path(path)
+        if path.stat().st_size>CONFIG_LIMIT:raise ValueError('配置文件无效')
+        try:data=json.loads(path.read_text(encoding='utf-8'))
+        except (OSError,ValueError):raise ValueError('配置文件无效')
+        return self.import_config_data(data)
+
     def import_config(self,path):
-        if Path(path).stat().st_size>16384:raise ValueError('配对文件无效')
-        save_config(self.path,json.loads(Path(path).read_text()));self.error=''
+        return self.import_config_file(path)
 
     def ip_location_allowed(self):
         try:return bool(json.loads((self.directory/'live/settings.json').read_text()).get('ip_location_allowed',False))
@@ -170,10 +239,10 @@ class Controller:
         if action=='pair':self.pair(str(data.get('mac','')))
         elif action=='toggle':self.enabled=not self.enabled
         elif action=='location':self.allow_ip_location(bool(data.get('on')))
+        elif action=='export':return {'ok':True,'config':self.export_config()}
         elif action=='import':
-            try:save_config(self.path,data.get('config'))
-            except (ValueError,TypeError):raise ValueError('配对文件无效')
-            self.error=''
+            try:self.import_config_data(data.get('config'))
+            except TypeError:raise ValueError('配置文件无效')
         elif action=='login':
             try:login_item(bool(data.get('on')))
             except ValueError:raise
@@ -182,6 +251,26 @@ class Controller:
         elif action=='health':self.health()
         else:raise ValueError('未知操作')
         return {'ok':True}
+
+    def _workbuddy(self,start=False):
+        """The embedded WorkBuddy companion console (one daemon per Assistant); created lazily."""
+        with self._wb_lock:
+            if self.wb_console is None:
+                from passport_workbuddy_bridge import WorkBuddyBridge
+                self.wb_console=WorkBuddyBridge(self.directory,start=False)
+            bridge=self.wb_console
+        if start and not bridge.start():
+            pass  # already running, or the caller only wanted the state
+        return bridge
+
+    def workbuddy_state(self):
+        """GET /api/workbuddy: WorkBuddy console status for the page (independent of the badge's USB link)."""
+        try:return self._workbuddy(False).snapshot()
+        except Exception as error:return {'available':False,'error':str(error),'logs':[],'sessions':[]}
+
+    def workbuddy_action(self,data):
+        """POST /api/workbuddy: connect/login/volume/options for the embedded console."""
+        return self._workbuddy(False).action(data)
 
     def allow_ip_location(self,allowed):
         folder=private_folder(self.directory/'live')
@@ -244,6 +333,8 @@ class Controller:
 
     def step(self,ports):
         with self.lock:self.candidates=devices(ports)
+        if self.reconnect:
+            self.reconnect=False;self.disconnect()
         if not self.enabled:
             self.disconnect();self.status='助手已暂停';return
         if self.pair_mac:
@@ -274,6 +365,8 @@ class Controller:
 
     def start(self):
         self.serve()
+        try:self._workbuddy(True)
+        except Exception as error:print(time.strftime('%Y-%m-%d %H:%M:%S'),'workbuddy start:',repr(error),file=sys.stderr,flush=True)
         def run():
             from serial.tools import list_ports
             retry=1;last_deps=0;logged=''
@@ -293,6 +386,9 @@ class Controller:
 
     def close(self):
         self.stop.set()
+        if self.wb_console:
+            try:self.wb_console.stop()
+            except Exception:pass
         if self.thread:self.thread.join(40)
         if self.http:self.http.shutdown();self.http.server_close();self.http=None
 
@@ -327,21 +423,27 @@ HELP='''首次使用
 用 USB 数据线连上胸牌，在「设备」里选中它，点「配对」。核对胸牌和助手上的配对码一致，在胸牌上按确认。
 
 日常使用
-插着线走 USB；拔线后进入语音输入、AI 控制器等电脑功能，助手会自动改用蓝牙（Mac 弹出蓝牙配对时点「连接」）。
+插着线走 USB；拔线后进入语音输入等电脑功能，助手会自动改用蓝牙（Mac 弹出蓝牙配对时点「连接」）。
 
 语音输入
 在胸牌「语音输入」页按确认开始说话，再按确认结束，文字粘贴到 Mac 当前光标处。需要授权辅助功能，不用装输入法。
 
 网页设置
-窗口里「网页设置」的七个按钮会在浏览器打开对应页面：菜单自定义、状态牌、倒数日、二维码、打开 Mac 程序的口令、模拟遥控（在电脑上按胸牌的键），以及诊断（连接状态，出问题时发给开发者）。保存后写进胸牌。
+窗口里「网页设置」的按钮会在浏览器打开对应页面：菜单自定义、状态牌、倒数日、二维码、电子书、喜马拉雅、打开 Mac 程序的口令、模拟遥控（在电脑上按胸牌的键），以及诊断（连接状态，出问题时发给开发者）。保存后写进胸牌。
+
+配置备份
+「设备」下面可以导出配置文件：包含胸牌的配对信息和这台电脑的助手选项（含 WorkBuddy 控制台的连接和提示音设置）。刷固件或换到新电脑后导入这个文件，就能恢复和胸牌的连接。文件里有配对密钥，请妥善保管。
+
+WorkBuddy 控制台
+胸牌和这台电脑连在同一个 2.4GHz WiFi 后，在网页「WorkBuddy 控制台」看积分和会话；胸牌上能审批命令、回答问题。
 
 其他
-Codex、Claude Code 需要自己安装并登录。小智、天气、电台用胸牌自己的 WiFi；没 WiFi 时可通过 USB 借电脑上网。'''
+小智、天气、电台用胸牌自己的 WiFi；没 WiFi 时可通过 USB 借电脑上网。'''
 if WINDOWS:HELP='''首次使用
-用 USB 数据线连上胸牌，在「设备」里选中它，点「配对」。核对胸牌和网页上的配对码一致，在胸牌上按确认。也可以导入在 Mac 上配对后导出的 device.json。
+用 USB 数据线连上胸牌，在「设备」里选中它，点「配对」。核对胸牌和网页上的配对码一致，在胸牌上按确认。也可以在「配置备份」里导入之前导出的配置文件或 device.json。
 
 日常使用
-助手在右下角托盘里运行，点图标打开这个网页。插着线走 USB；拔线后进入语音输入、AI 控制器等电脑功能，助手会自动改用蓝牙（Windows 提示配对时点「允许」）。
+助手在右下角托盘里运行，点图标打开这个网页。插着线走 USB；拔线后进入语音输入等电脑功能，助手会自动改用蓝牙（Windows 提示配对时点「允许」）。
 
 语音输入
 在胸牌「语音输入」页按确认开始说话，再按确认结束，文字粘贴到当前光标处。不用授权、不用装输入法；以管理员身份运行的窗口收不到。
@@ -349,8 +451,14 @@ if WINDOWS:HELP='''首次使用
 离座锁屏
 Windows 读不到蓝牙信号强度，所以只有防锁屏和立即锁屏，不会按距离自动锁屏。
 
+配置备份
+「电脑助手」页的「配置备份」可以导出配置文件：包含胸牌的配对信息和这台电脑的助手选项（含 WorkBuddy 控制台的连接和语音设置）。刷固件或换到新电脑后导入这个文件，就能恢复和胸牌的连接。文件里有配对密钥，请妥善保管。
+
+WorkBuddy 控制台
+胸牌和这台电脑连在同一个 2.4GHz WiFi 后，在网页「WorkBuddy 控制台」看积分和会话；胸牌上能审批命令、回答问题。电脑上需要打开并登录 WorkBuddy。这个控制台以前要单独运行 wb_app.py，现在已内置在助手里。
+
 其他
-Codex、Claude Code 需要自己安装并登录。小智、天气、电台用胸牌自己的 WiFi；没 WiFi 时可通过 USB 借电脑上网。'''
+小智、天气、电台用胸牌自己的 WiFi；没 WiFi 时可通过 USB 借电脑上网。'''
 
 
 def gui(controller,background=False):
@@ -405,11 +513,13 @@ def gui(controller,background=False):
             self.choices.setContentHuggingPriority_forOrientation_(1,0)
             self.pairButton=self.button('配对','pair:',True)
             device=stack([self.choices,self.pairButton])
-            importing=self.button('导入配对文件…','import:');importing.setBezelStyle_(A.NSBezelStyleInline);importing.setControlSize_(A.NSControlSizeSmall)
+            exporting=self.button('导出配置文件…','export:');importing=self.button('导入配置文件…','import:')
+            for item in (exporting,importing):item.setBezelStyle_(A.NSBezelStyleInline);item.setControlSize_(A.NSControlSizeSmall)
+            configRow=stack([exporting,importing])
             # Computer features: icon, name, detail, optional fix button.
             self.rows={}
             features=[]
-            for key,name in [('voice','语音输入'),('codex','Codex'),('permission','系统权限')]:
+            for key,name in [('voice','语音输入'),('permission','系统权限')]:
                 image=symbol('circle',A.NSColor.tertiaryLabelColor());detail=text('正在检查',13,color=A.NSColor.secondaryLabelColor())
                 label=text(name,13,True);label.widthAnchor().constraintEqualToConstant_(64).setActive_(True)
                 row=[image,label,detail,spacer()]
@@ -428,11 +538,11 @@ def gui(controller,background=False):
             for row in webRows:row.setDistribution_(A.NSStackViewDistributionFillEqually)
             self.toggle=self.button('暂停助手','toggle:')
             actions=stack([self.button('记账表格','ledger:'),self.button('健康表格','health:'),self.button('使用说明','help:'),spacer(),self.toggle])
-            sections=[header,self.card,heading('设备'),device,importing,heading('电脑功能'),*features,heading('网页设置（在浏览器打开）'),*webRows,heading('选项'),self.login,ip,ip_note,actions]
+            sections=[header,self.card,heading('设备'),device,configRow,heading('电脑功能'),*features,heading('网页设置（在浏览器打开）'),*webRows,heading('选项'),self.login,ip,ip_note,actions]
             root=stack(sections,True,10);root.setEdgeInsets_((20,24,20,24))
             for view in sections[1:]:
-                if view not in (importing,self.login,ip):view.widthAnchor().constraintEqualToConstant_(WIDTH-48).setActive_(True)
-            root.setCustomSpacing_afterView_(18,header);root.setCustomSpacing_afterView_(18,self.card);root.setCustomSpacing_afterView_(14,importing)
+                if view not in (configRow,self.login,ip):view.widthAnchor().constraintEqualToConstant_(WIDTH-48).setActive_(True)
+            root.setCustomSpacing_afterView_(18,header);root.setCustomSpacing_afterView_(18,self.card);root.setCustomSpacing_afterView_(14,configRow)
             root.setCustomSpacing_afterView_(14,features[-1]);root.setCustomSpacing_afterView_(14,webRows[-1]);root.setCustomSpacing_afterView_(18,ip_note)
             self.root=root;self.window.setContentView_(root);self.fit();self.window.center()
             # Menu bar item
@@ -507,10 +617,16 @@ def gui(controller,background=False):
             self.pairButton.setTitle_(T('已配对' if item and item['paired'] and not item.get('port') else '重新配对' if item and item['paired'] else '配对'))
         def import_(self,_):
             panel=A.NSOpenPanel.openPanel();panel.setCanChooseDirectories_(False);panel.setAllowsMultipleSelection_(False)
-            panel.setMessage_('选择从其他电脑导出的 device.json 配对文件')
+            panel.setMessage_('选择 AI Passport 配置文件（导出的配置备份或 device.json）')
             if panel.runModal()==A.NSModalResponseOK:
-                try:controller.import_config(panel.URL().path())
-                except Exception:controller.error='配对文件无效'
+                try:controller.import_config_file(panel.URL().path())
+                except Exception as error:controller.error=str(error) if isinstance(error,ValueError) else '配置文件无效'
+        def export_(self,_):
+            panel=A.NSSavePanel.savePanel();panel.setNameFieldStringValue_('AI-Passport-config.json')
+            panel.setMessage_('保存配置备份（含配对密钥，请妥善保管）')
+            if panel.runModal()==A.NSModalResponseOK:
+                try:controller.export_config_file(panel.URL().path())
+                except Exception:controller.error='导出失败，请检查保存位置'
         def permissionGuide_(self,_):
             deps=controller.deps
             if not all(isinstance(deps.get(k),bool) for k in ('accessibility','post_event_access')):return
@@ -633,7 +749,10 @@ def main():
         if WINDOWS:import pystray,PIL,passport_windows
         from passport_device import Device
         gateway=subprocess.run([str(helper('passport-ppp')),'--self-test'],capture_output=True,text=True,timeout=10,check=True)
-        result={'version':VERSION,'packaged':PACKAGED,'dependencies':dependencies(),'ppp_self_test':gateway.stdout.strip(),'no_device_opened':True,'no_official_app_installed':True}
+        from passport_workbuddy_bridge import WorkBuddyBridge
+        wb=WorkBuddyBridge(directory/'workbuddy-self-test',start=False).snapshot()
+        result={'version':VERSION,'packaged':PACKAGED,'dependencies':dependencies(),'ppp_self_test':gateway.stdout.strip(),'no_device_opened':True,'no_official_app_installed':True,
+                'workbuddy':{'available':bool(wb.get('available')),'link_mode':wb.get('link_mode')}}
         args.self_test.write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n');return
     controller=Controller(directory);controller.start()
     try:(tray if WINDOWS else gui)(controller,args.background)

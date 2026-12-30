@@ -13,6 +13,8 @@
 #include "portal_protocol.hpp"
 #include "ble_companion.hpp"
 #include "ble_slides.hpp"
+#include "workbuddy_link.hpp"
+#include "recording_wifi.hpp"
 #include "esp_sleep.h"
 #endif
 #include "esp_app_desc.h"
@@ -59,7 +61,7 @@ Runtime& runtime=startupObject<Runtime>();
 MenuService& menuService=startupObject<MenuService>();
 LiveServices live(runtime);
 SystemSettings settings;
-std::atomic<bool> station{}, ap{}, bt{}, linked{}, encrypted{}, hostStopped{}, notify{}, bleReady{}, bleDeinitPending{};
+std::atomic<bool> station{}, ap{}, bt{}, linked{}, encrypted{}, hostStopped{}, notify{}, bleReady{}, bleDeinitPending{}, bleMem{};
 ble_npl_event bleReadyEvent;
 std::atomic<int> advResult{-100}; // Last ble_gap_adv_start result; -100 = never advertised.
 // Pairing diagnostics; -1 = not seen since boot.
@@ -449,6 +451,7 @@ int bleStart() {
 #endif
         return rc;
     }
+    bleMem=true;  // from here NimBLE holds heap until nimble_port_deinit in bleStop
     ble_hs_cfg.sync_cb = onSync;
     ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
     ble_hs_cfg.sm_io_cap = BLE_HS_IO_NO_INPUT_OUTPUT;
@@ -476,6 +479,7 @@ int bleStart() {
     if(!result)result=ble_gatts_add_svcs(slidesBle.services());
 #endif
     if (result) { nimble_port_deinit();
+        bleMem=false;
 #ifdef PASSPORT_DEVICE
         bleCompanion.stop();
 #endif
@@ -494,6 +498,9 @@ int bleStop() {
     else {
     if (!bt) return 0;
     if (!bleReady) return -5; // Preserve an owner whose startup is unfinished.
+    // Active scanning allocates controller/NimBLE RX buffers; stop it before deinit so the
+    // following native task (Chat's 32 KiB stack, Translate's TLS) gets contiguous heap back.
+    if(scanning){ble_gap_disc_cancel();scanning=false;}
     dictationBle.cancel(); bt=false; ble_gap_adv_stop();
     const int rc=nimble_port_stop(); if (rc) { bt=true; return rc; }
     if(wifiInitialized)wifiPowerSave();
@@ -505,6 +512,7 @@ int bleStop() {
     // Release it first so a restart cannot alias an event allocated by NimBLE.
     ble_npl_event_deinit(&bleReadyEvent);
     const int result=nimble_port_deinit();
+    bleMem=false;
     linked=encrypted=bleReady=false; connHandle=BLE_HS_CONN_HANDLE_NONE;
 #ifdef PASSPORT_DEVICE
     scanning=false;
@@ -611,18 +619,26 @@ int contentRequest(const char* path,char* output,size_t size){
 void sonarTick(){
     const bool wanted=runtime.active()==App::Sonar&&bt&&bleReady;
     if(wanted&&!scanning){
+        // Windows/Intel adapters do not BLE-advertise while connected; the computer link's RSSI comes from
+        // /rssi, not from this scan. Keep the original 30/60 duty cycle so active scanning does not eat the
+        // NimBLE RX buffers and contiguous heap that Chat/Translate need right after leaving 离座锁屏.
         ble_gap_disc_params params{};params.itvl=0x60;params.window=0x30;params.filter_duplicates=0;  // active scan: names come in scan responses
         scanning=!ble_gap_disc(addressType,BLE_HS_FOREVER,&params,gapEvent,nullptr);
     }
     if(!wanted&&scanning){if(bt)ble_gap_disc_cancel();scanning=false;}
     static uint64_t copied;const uint64_t now=esp_timer_get_time()/1000000;auto& m=runtime.model;
-    if(!wanted||now==copied)return;
-    copied=now;
+    // The peer's link RSSI is the only distance signal for computers (Windows does not BLE-advertise while
+    // connected), so keep it fresh once a second on every page, not only when 蓝牙声纳 is open.
+    if(now!=copied){
+        copied=now;
+        if(bt&&bleReady){int8_t rssi=0;m.sonarPeerRssi=linked&&!ble_gap_conn_rssi(connHandle,&rssi)?rssi:0;}
+        else m.sonarPeerRssi=0;
+    }
+    if(!wanted)return;
     portENTER_CRITICAL(&sonarMux);
-    for(unsigned i=0;i<sonarSeenCount;)if(now-sonarSeen[i].seen>30)sonarSeen[i]=sonarSeen[--sonarSeenCount];else ++i;  // gone for 30 s
+    for(unsigned i=0;i<sonarSeenCount;)if(now-sonarSeen[i].seen>45)sonarSeen[i]=sonarSeen[--sonarSeenCount];else ++i;  // gone for 45 s
     memcpy(m.sonar.data(),sonarSeen,sizeof(sonarSeen));m.sonarCount=sonarSeenCount;
     portEXIT_CRITICAL(&sonarMux);
-    int8_t rssi=0;m.sonarPeerRssi=linked&&!ble_gap_conn_rssi(connHandle,&rssi)?rssi:0;
 }
 // 语音记账: the computer's assistant hands back what it saved ({"ack":[[id,rev],...],"month":[out,in,yyyymm]}) and
 // gets the entries it has not got yet.
@@ -700,6 +716,8 @@ int companionRequest(const char* raw,char* output,size_t size){
         return group[0]>='0'&&group[0]<='9'&&!group[1]?MenuService::catalog(group[0]-'0',output,size):400;
     }
     if(!strcmp(path->valuestring,"/status")){state(output,size);return 200;}
+    // 离座锁屏: the badge measures its own BLE link RSSI; Windows/WinRT cannot read it from the host side.
+    if(!strcmp(path->valuestring,"/rssi")){int8_t rssi=0;const bool ok=bt&&linked&&!ble_gap_conn_rssi(connHandle,&rssi);snprintf(output,size,"{\"rssi\":%d}",ok?int(rssi):0);return 200;}
     if(!strncmp(path->valuestring,"/content/",9))return contentRequest(path->valuestring,output,size);
     if(!strcmp(path->valuestring,"/events")){board::nextEvent(output,size);return 200;}
     if(!strcmp(path->valuestring,"/app_state"))return live.snapshotJson(output,size)?200:500;
@@ -720,7 +738,7 @@ int companionRequest(const char* raw,char* output,size_t size){
     if(!strcmp(path->valuestring,"/command")){
         const auto* name=cJSON_GetObjectItemCaseSensitive(data,"command");const auto* id=cJSON_GetObjectItemCaseSensitive(data,"id");
         if(!cJSON_IsString(name)||!cJSON_IsNumber(id)||id->valuedouble<1||id->valuedouble>4294967295.0||id->valuedouble!=static_cast<unsigned>(id->valuedouble))return 400;
-        const char* allowed[]={"up","down","ok","back","settings","wake","voice","refresh_service","status_labels","countdowns","qr_code"};bool valid=false;
+        const char* allowed[]={"up","down","ok","back","ap_on","ap_off","settings","wake","voice","refresh_service","status_labels","countdowns","qr_code"};bool valid=false;
         for(auto* value:allowed)valid|=!strcmp(name->valuestring,value);
         valid|=!strncmp(name->valuestring,"train:",6)&&strlen(name->valuestring)<sizeof(Command::name);  // 高铁查询: a train typed on the computer
         if(!valid||!saveContent(name->valuestring,data))return 400;
@@ -794,11 +812,15 @@ int execute(const char* name) {
     if(previous==App::Settings&&settingsPageBefore==SettingsPage::Wifi&&!strcmp(name,"back")&&board::provisioning()){closePortalAt=0;setAp(false);if(!station&&*settings.wifiSsid)stationConnect(true);}
 #endif
     // Long Confirm in the podcast player only goes back to its list; the page and its task stay.
-    const bool leavingAudio=!strcmp(name,"back") && profile(previous).audio && !(previous==App::Podcast&&runtime.model.podcastPlayer)&&!(previous==App::Radio&&runtime.model.radioList);
+    const bool leavingAudio=!strcmp(name,"back") && profile(previous).audio && !(previous==App::Podcast&&runtime.model.podcastPlayer)&&!(previous==App::Radio&&runtime.model.radioList)&&!(previous==App::Ximalaya&&runtime.model.page.ximalaya.view>=2);
     const bool enteringAudio=!strcmp(name,"ok") && previous==App::Menu && profile(runtime.selectedApp()).audio && runtime.selectedApp()!=App::Dictation;
     // 语音输入: Confirm starts and ends speaking; on the error screen it reconnects instead (LiveServices).
     if(previous==App::Dictation && !strcmp(name,"ok") && runtime.model.livePhase!=LivePhase::Error) return dictationBle.toggle(runtime.generation());
     if(previous==App::Dictation && !strcmp(name,"back")) dictationBle.cancel();
+    // 录音机: once the computer is ready, Confirm starts and stops a recording with no time limit (until the
+    // battery or the disk runs out); Back ends it and saves what was recorded so far.
+    if(previous==App::Recorder && !strcmp(name,"ok") && runtime.model.livePhase==LivePhase::Ready) return dictationBle.toggle(runtime.generation(),true);
+    if(previous==App::Recorder && !strcmp(name,"back")) dictationBle.cancel();
     // Its shortcuts on the computer's input line: Up presses Return, Down deletes the whole line (between phrases).
     if(previous==App::Dictation && (!strcmp(name,"up")||!strcmp(name,"down"))){
         runtime.wake(now);
@@ -820,6 +842,10 @@ int execute(const char* name) {
     if (previous==App::Podcast&&!strcmp(name,"ap_on")) {runtime.podcastEpisodes(now);return 0;}
     if (previous==App::Radio&&!strcmp(name,"ap_on")) {runtime.radioStations(now);return 0;}
     if ((previous==App::Radio||previous==App::Podcast)&&!strcmp(name,"settings")) {runtime.stepMediaTimer(now);return 0;}
+    // 网易云: long Up/Down switch track in the player; elsewhere long Up goes up a level (Runtime::longKey).
+    if (previous==App::Netease&&(!strcmp(name,"ap_on")||!strcmp(name,"settings"))) {runtime.longKey(!strcmp(name,"ap_on"),now);return 0;}
+    // 喜马拉雅: long Up/Down switch track in the player; elsewhere long Up goes up a level (Runtime::longKey).
+    if (previous==App::Ximalaya&&(!strcmp(name,"ap_on")||!strcmp(name,"settings"))) {runtime.longKey(!strcmp(name,"ap_on"),now);return 0;}
     // The word page grades with them: long Up = known, long Down = not known.
     if (previous==App::Words&&(!strcmp(name,"ap_on")||!strcmp(name,"settings"))) {runtime.gradeWord(!strcmp(name,"ap_on"),now);return 0;}
     // The PPT page: long Up = black screen, long Down = end show.
@@ -842,24 +868,28 @@ int execute(const char* name) {
     if (previous==App::Stock&&!strcmp(name,"settings")) {runtime.wake(now);live.dropStock();return 0;}
     // 离座锁屏: a long Up calibrates the at-desk signal, a long Down locks the computer now.
     if (previous==App::Guard&&(!strcmp(name,"ap_on")||!strcmp(name,"settings"))) {runtime.wake(now);live.guardCommand(!strcmp(name,"ap_on"));return 0;}
-    if (previous==App::Feishu&&(!strcmp(name,"ap_on")||!strcmp(name,"settings"))) {runtime.wake(now);live.feishuCommand(!strcmp(name,"ap_on"));return 0;}
     // 语音指令: a long Down confirms the delete 小智 asked for.
 #ifdef PASSPORT_DEVICE
     if (previous==App::Voice&&!strcmp(name,"settings")) {runtime.wake(now);live.confirmDrop();return 0;}
 #endif
-    // AI 控制器: a long Down marks every reply read.
-    if (previous==App::Codex&&!strcmp(name,"settings")) {runtime.wake(now);live.aiReadAll();return 0;}
     // 中英翻译: a long Up reads the translation aloud.
     if (previous==App::Translate&&!strcmp(name,"ap_on")) {runtime.wake(now);live.say();return 0;}
     // Long presses: the menu turns a page, the calendar steps a month, the sonar switches its filter,
     // the WiFi toolbox and the sound page change tab, the motion monitor turns its alarm on or off.
     // 白噪音 sets the volume with them, 闹钟 the hour; 语音笔记 deletes the open note with a long Down; 状态牌 switches 常亮;
     // 摩斯电码 changes tab.
-    if ((previous==App::Menu||previous==App::Calendar||previous==App::Sonar||previous==App::Wifi||previous==App::Sound||previous==App::Motion||previous==App::Noise||previous==App::Alarm||previous==App::Memo||previous==App::Status||previous==App::Wheel||previous==App::Todo||previous==App::Ledger||previous==App::Calc||previous==App::Rate||previous==App::Countdown||previous==App::Walkie||previous==App::Score||previous==App::Book||previous==App::Health||previous==App::Train||previous==App::Morse)&&(!strcmp(name,"ap_on")||!strcmp(name,"settings"))) {
+    if ((previous==App::Menu||previous==App::Calendar||previous==App::Sonar||previous==App::Wifi||previous==App::Sound||previous==App::Motion||previous==App::Noise||previous==App::Alarm||previous==App::Memo||previous==App::Status||previous==App::Wheel||previous==App::Todo||previous==App::Ledger||previous==App::Calc||previous==App::Rate||previous==App::Countdown||previous==App::Walkie||previous==App::Score||previous==App::Book||previous==App::Health||previous==App::Train||previous==App::Morse||previous==App::WorkBuddy)&&(!strcmp(name,"ap_on")||!strcmp(name,"settings"))) {
         runtime.longKey(!strcmp(name,"ap_on"),now);
 #ifdef PASSPORT_DEVICE
         if(previous==App::Noise&&!board::setVolume(runtime.model.volume)){runtime.model.volume=board::volume();return -10;}
 #endif
+        // WorkBuddy 伴生控制台: a long Up on its four main views enters WiFi setup, like the reference firmware's manual.
+        if(previous==App::WorkBuddy&&!strcmp(name,"ap_on")&&runtime.model.page.wb.view<=3){
+#ifdef PASSPORT_DEVICE
+            runtime.key(Key::OpenSettings,now);runtime.model.settingsPage=SettingsPage::Wifi;board::setBrightness(settings.brightness);
+#endif
+            return setAp(true);
+        }
         return 0;
     }
     if (!strcmp(name,"up")) runtime.key(Key::Up,now);
@@ -893,7 +923,9 @@ int execute(const char* name) {
     else if (!strcmp(name,"usb_disconnect")) { runtime.connection(false,now);pppLink.linkLost();return 0; }
     else if (!strcmp(name,"ap_on")) {
 #ifdef PASSPORT_DEVICE
-        if(previous!=App::Home&&previous!=App::Menu&&previous!=App::Settings)return -4;
+        // WorkBuddy 伴生控制台: only its four main views take a long Up to WiFi setup; the approval page uses it to scroll.
+        if(previous==App::WorkBuddy&&runtime.model.page.wb.view>3)return 0;
+        if(previous!=App::Home&&previous!=App::Menu&&previous!=App::Settings&&previous!=App::WorkBuddy)return -4;
         runtime.key(Key::OpenSettings,now);runtime.model.settingsPage=SettingsPage::Wifi;board::setBrightness(settings.brightness);
 #endif
         return setAp(true);
@@ -930,7 +962,7 @@ int execute(const char* name) {
             if(!board::setBrightness(page==SettingsPage::Brightness?runtime.model.settingsValue:settings.brightness))return -10;
             if(runtime.model.volume!=volumeBefore&&!board::setVolume(runtime.model.volume)){runtime.model.volume=volumeBefore;strcpy(runtime.model.lastNotice,"保存失败，请重试");return -10;}
         }
-        if((previous==App::Chat||previous==App::Radio||previous==App::Podcast||previous==App::Walkie)&&(!strcmp(name,"up")||!strcmp(name,"down"))&&!board::setVolume(runtime.model.volume)){runtime.model.volume=board::volume();return -10;}
+        if((previous==App::Chat||previous==App::Radio||previous==App::Podcast||previous==App::Walkie||(previous==App::Netease&&runtime.model.page.netease.view==3)||(previous==App::Ximalaya&&runtime.model.page.ximalaya.view==3))&&(!strcmp(name,"up")||!strcmp(name,"down"))&&!board::setVolume(runtime.model.volume)){runtime.model.volume=board::volume();return -10;}
         if(previous==App::Slides&&(!strcmp(name,"up")||!strcmp(name,"down")||!strcmp(name,"ok"))){runtime.model.slidesFailed=!sendSlideKey(runtime.model.slidesLast);if(runtime.model.slidesFailed)return -7;}
 #endif
         if(!strcmp(name,"ok")) live.action(Key::Confirm);
@@ -1021,6 +1053,8 @@ extern "C" void app_main() {
     commands=xQueueCreate(16,sizeof(Command)); configASSERT(commands);
     #ifdef PASSPORT_DEVICE
     wifiInit(); if(*settings.wifiSsid)stationConnect(true);
+    // WorkBuddy 伴生控制台: TCP 8266 / UDP 8267 (the PC's wb_app.py connects to the badge); runs whenever WiFi is up.
+    workbuddyStart();
     #else
     xTaskCreate(consoleTask,"sim_console",3072,nullptr,3,nullptr);
     #endif
@@ -1187,6 +1221,9 @@ extern "C" void app_main() {
     uint64_t last = 0;
     int64_t lastEmotion = 0;
     bool previousLink = false;
+#ifdef PASSPORT_DEVICE
+    bool wbUp = false;  // whether the WorkBuddy link task was told the station has an IPv4 address
+#endif
     auto previousPower = runtime.power(0);
     int64_t loopAt=0;
     for (;;) {
@@ -1277,13 +1314,18 @@ extern "C" void app_main() {
 #else
         // 状态牌 and 随机转盘 are local, but while what is spoken goes to the cloud it needs the memory BLE holds.
         // The home page keeps the computer link too (users leave the badge there), pausing it only while it fetches.
-        if(((needsInternet(runtime.active())&&runtime.active()!=App::Home)||(runtime.active()==App::Home&&live.nativeOnline())||((speaksOnce(runtime.active())||speaksToo(runtime.active())||runtime.active()==App::Feishu)&&live.nativeBusy()))&&!live.macWaiting()&&bt&&!board::provisioning()&&bleCompanion.drained()){if(bleStop()==0)restoreBleAfterAudio=false;}
+        // Netease/Ximalaya need the memory BLE holds only while fetching over HTTPS or playing audio (their task
+        // raises nativeMemoryNeed); while a list is on screen or playback is paused they keep the computer link.
+        const App bleApp=runtime.active();
+        const bool mediaPage=bleApp==App::Netease||bleApp==App::Ximalaya;
+        if(((needsInternet(bleApp)&&bleApp!=App::Home&&!mediaPage)||(mediaPage&&live.nativeMemoryNeed())||(bleApp==App::Home&&live.nativeOnline())||((speaksOnce(bleApp)||speaksToo(bleApp))&&live.nativeBusy()))&&!live.macWaiting()&&bt&&!board::provisioning()&&bleCompanion.drained()){if(bleStop()==0)restoreBleAfterAudio=false;}
         if(bt&&!settings.bluetoothEnabled)bleStop();
         if(bleDeinitPending)bleStop();  // a stop that timed out: deinit once its host task has ended
         static int64_t nextBleStart=0;
         // 打开 Mac 程序 brings Bluetooth up on any page until the computer has answered.
-        const bool computerBle=(needsComputer(runtime.active())||runtime.active()==App::Home||(runtime.active()==App::Settings&&runtime.model.settingsPage==SettingsPage::Bluetooth)||live.macWaiting())&&!runtime.connected();
-        if((computerBle||runtime.active()==App::Slides||runtime.active()==App::Sonar)&&runtime.power(esp_timer_get_time()/1000000)==Power::Awake&&!bt&&live.nativeIdle()&&uiPreparedFor(runtime.active())&&settings.bluetoothEnabled&&esp_timer_get_time()>=nextBleStart){bleStart();nextBleStart=esp_timer_get_time()+5000000;restoreBleAfterAudio=false;}
+        const bool computerBle=(needsComputer(bleApp)||bleApp==App::Home||(bleApp==App::Settings&&runtime.model.settingsPage==SettingsPage::Bluetooth)||live.macWaiting()||(mediaPage&&!live.nativeMemoryNeed()&&live.nativeBusy()))&&!runtime.connected();
+        const bool blePageIdle=mediaPage?(live.nativeBusy()&&!live.nativeMemoryNeed()):live.nativeIdle();
+        if((computerBle||bleApp==App::Slides||bleApp==App::Sonar)&&runtime.power(esp_timer_get_time()/1000000)==Power::Awake&&!bt&&blePageIdle&&uiPreparedFor(bleApp)&&settings.bluetoothEnabled&&esp_timer_get_time()>=nextBleStart){bleStart();nextBleStart=esp_timer_get_time()+5000000;restoreBleAfterAudio=false;}
         wifiPortal.tick(ap,wifiPending);
         if(wifiPending){
             wifi_ap_record_t connected{};
@@ -1310,7 +1352,7 @@ extern "C" void app_main() {
             if(joinActive&&station){joinActive=false;runtime.rememberWifi(joinTarget.ssid,joinTarget.password);memset(&joinTarget,0,sizeof(joinTarget));dirty=true;}
             const bool idle=!station&&!wifiConnecting&&!wifiRetryBudget&&!wifiRetryAt;
             if(joinActive&&idle){joinActive=false;memset(&joinTarget,0,sizeof(joinTarget));}
-            const bool quiet=runtime.model.voiceBusy()||shown==App::Wifi||shown==App::Motion||shown==App::Slides||shown==App::Dictation||shown==App::Walkie;
+            const bool quiet=runtime.model.voiceBusy()||shown==App::Wifi||shown==App::Motion||shown==App::Slides||shown==App::Dictation||shown==App::Recorder||shown==App::Walkie;
             if(idle&&wifiInitialized&&!board::provisioning()&&!wifiPending&&!autoScanning&&*settings.wifiSsid&&!quiet&&clock>=nextAutoScan
                &&runtime.power(clock/1000000)==Power::Awake){
                 nextAutoScan=clock+60000000;wifi_scan_config_t config{};autoScanDone=false;
@@ -1321,6 +1363,8 @@ extern "C" void app_main() {
         }
         if(closePortalAt&&esp_timer_get_time()>closePortalAt){setAp(false);if(runtime.active()==App::Settings&&runtime.model.settingsPage==SettingsPage::Wifi)runtime.key(Key::Back,esp_timer_get_time()/1000000);dirty=true;}
         runtime.model.wifiConnected=station;runtime.model.wifiSetup=board::provisioning();runtime.model.pppConnected=pppLink.up();
+        {const bool up=station&&wifiInitialized;if(up!=wbUp){wbUp=up;workbuddyNetwork(up);dirty=true;}}
+        recordingWifi.setState(runtime.active()==App::Recorder && station);
         board::pollBattery();const auto battery=board::battery();
         if(runtime.model.batteryKnown!=battery.known||runtime.model.batteryPercent!=battery.percent){runtime.model.batteryKnown=battery.known;runtime.model.batteryPercent=battery.percent;dirty=true;}
         static int64_t signalAt=0;
@@ -1389,7 +1433,7 @@ extern "C" void app_main() {
                 const time_t clock=time(nullptr);time_t next=runtime.model.clockValid?nextAlarm(runtime.model.alarms,clock):0;
                 const time_t todo=runtime.model.todoNextAt;if(runtime.model.clockValid&&todo>clock&&(!next||todo<next))next=todo;
                 board::wakeAfter(next?static_cast<uint32_t>(std::max<time_t>(1,next-clock>600?next-clock-300:next-clock)):0);
-                if(wifiInitialized&&!sleepWifiStopped){wifiRetryBudget=0;wifiRetryAt=0;esp_wifi_stop();sleepWifiStopped=true;}
+                if(wifiInitialized&&!sleepWifiStopped){wifiRetryBudget=0;wifiRetryAt=0;esp_wifi_stop();sleepWifiStopped=true;wbUp=false;workbuddyNetwork(false);}
                 board::power(2);
             }
         }else{
@@ -1449,3 +1493,7 @@ extern "C" void app_main() {
         if (now!=last) { printState(); last=now; }
     }
 }
+
+// True while NimBLE/controller hold their heap (from nimble_port_init until nimble_port_deinit): the native
+// service waits for false before it starts HTTPS or the MP3 decoder on 网易云/喜马拉雅.
+extern "C" bool passport_ble_active(void) { return bleMem.load(); }

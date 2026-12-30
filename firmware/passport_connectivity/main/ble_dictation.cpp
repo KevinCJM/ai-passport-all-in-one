@@ -1,5 +1,8 @@
 #include "startup_object.hpp"
 #include "ble_dictation.hpp"
+#ifdef PASSPORT_DEVICE
+#include "recording_wifi.hpp"
+#endif
 #include <algorithm>
 #include <cstring>
 #include "esp_timer.h"
@@ -78,7 +81,7 @@ void BleDictation::subscribed(uint16_t handle,bool enabled) {
     if(handle==audioHandle_) audioSubscribed_=enabled;
 }
 void BleDictation::disconnected() {
-    connection_=0xffff; secure_=keysSubscribed_=audioSubscribed_=false; phase_=acknowledgement_=0;
+    connection_=0xffff; secure_=keysSubscribed_=audioSubscribed_=false; phase_=acknowledgement_=0; continuous_=false;
 }
 bool BleDictation::packet(uint8_t type,const uint8_t* payload,size_t size) {
     if(size>160){++dropped;return false;}
@@ -93,6 +96,14 @@ bool BleDictation::packet(uint8_t type,const uint8_t* payload,size_t size) {
     if(size) memcpy(data+12,payload,size);
     bool accepted=false;
 #ifdef PASSPORT_DEVICE
+    // 录音机 prefers WiFi when the computer is connected on 8268; any send failure falls back to BLE/USB on
+    // the very next report, so a flaky WiFi never ends a meeting. Acknowledge WiFi frames locally so the
+    // state machine does not wait for a GATT write that will not arrive.
+    if(continuous_ && !usb && recordingWifi.send(data,sizeof(data))){
+        if(type==1) acknowledgement_.store(1);
+        if(type==3) acknowledgement_.store(2);
+        ++sequence_; ++sent; return true;
+    }
     if(usb){accepted=usbOutput_(usbContext_,11,data,sizeof(data));if(accepted){++sequence_;++sent;return true;}++dropped;return false;}
     const int64_t until=esp_timer_get_time()+(type==2?30000:250000);
     do{
@@ -109,7 +120,7 @@ bool BleDictation::packet(uint8_t type,const uint8_t* payload,size_t size) {
     if(!accepted){++dropped;return false;}
     ++sequence_; ++sent; return true;
 }
-int BleDictation::toggle(uint32_t generation) {
+int BleDictation::toggle(uint32_t generation,bool continuous) {
     if(!mutex_ || xSemaphoreTake(mutex_,pdMS_TO_TICKS(1000))!=pdTRUE) return -6;
     int result=0;
 #ifdef PASSPORT_DEVICE
@@ -118,7 +129,7 @@ int BleDictation::toggle(uint32_t generation) {
     if(!secure_ || !keysSubscribed_ || !audioSubscribed_) result=-7;
 #endif
     else if(phase_==0) {
-        generation_=generation; ++session_; sequence_=0; acknowledgement_=0; phase_=1;
+        generation_=generation; continuous_=continuous; ++session_; sequence_=0; acknowledgement_=0; phase_=1;
 #ifdef PASSPORT_DEVICE
         ima_={};pendingSamples_=0;
         // 47 audio reports a second need a short connection interval: 15-30 ms, within Apple's rules
@@ -154,17 +165,22 @@ int BleDictation::finish() {
     if(pendingSamples_&&!flushPcm())return -8;
 #endif
     phase_=3; acknowledgement_=0;
-    if(!packet(3)) { phase_=0; return -8; }
+    if(!packet(3)) { phase_=0; continuous_=false; return -8; }
     deadline_=esp_timer_get_time()+5000000; return 0;
 }
 void BleDictation::tick() {
     if(!mutex_ || xSemaphoreTake(mutex_,0)!=pdTRUE) return;
     const auto ack=acknowledgement_.exchange(0);
-    // The computer recognises the speech itself (语音输入): recording starts as soon as it is ready.
+    // The computer recognises the speech itself (语音输入) or writes the audio to a file (录音机): recording
+    // starts as soon as it is ready.
     if(phase_==1 && ack==1) { phase_=2; packet(5); deadline_=esp_timer_get_time()+kLongest; }
-    else if(phase_==3 && ack==2) { packet(4); phase_=0; }
-    else if(phase_==2 && esp_timer_get_time()>deadline_) finish();
-    if((phase_==1 || phase_==3) && esp_timer_get_time()>deadline_) { packet(6); phase_=0; }
+    else if(phase_==3 && ack==2) { packet(4); phase_=0; continuous_=false; }
+    else if(phase_==2) {
+        // 录音机 runs until Confirm again: roll the deadline on so a meeting is not cut off after a minute.
+        if(continuous_) deadline_=esp_timer_get_time()+kLongest;
+        else if(esp_timer_get_time()>deadline_) finish();
+    }
+    if((phase_==1 || phase_==3) && esp_timer_get_time()>deadline_) { packet(6); phase_=0; continuous_=false; }
     xSemaphoreGive(mutex_);
 }
 bool BleDictation::pcm(uint32_t generation,const uint8_t* data,size_t size) {
@@ -205,6 +221,6 @@ bool BleDictation::flushPcm(){
 void BleDictation::cancel() {
     if(!mutex_ || xSemaphoreTake(mutex_,pdMS_TO_TICKS(1000))!=pdTRUE) return;
     if(phase_!=0) packet(6);
-    phase_=acknowledgement_=0; xSemaphoreGive(mutex_);
+    phase_=acknowledgement_=0; continuous_=false; xSemaphoreGive(mutex_);
 }
 }

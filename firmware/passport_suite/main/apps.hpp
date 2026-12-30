@@ -2,20 +2,21 @@
 #include <array>
 #include <cstdint>
 namespace passport {
-enum class App : uint8_t { Home, Chat, Dictation, Codex, Focus, Monitor, Menu=7, RetiredOtp, Radio, Settings, Words, Slides, Alert, Status, Calendar, Countdown, Torch, Qr, News, Sonar, Rate, Stopwatch, History, Daily, Quake, Quiz, Hacker, Wifi, Sound, Motion, Podcast, Forecast, Noise, Alarm, Stock, Typhoon, Hot, Memo, Wheel, Translate, Guard, Todo, Ledger, Calc, Voice, Walkie, Macro, Score, Feishu, Book, Health, Train, Morse, Count };
+enum class App : uint8_t { Home, Chat, Dictation, Codex, Focus, Monitor, Menu=7, RetiredOtp, Radio, Settings, Words, Slides, Alert, Status, Calendar, Countdown, Torch, Qr, News, Sonar, Rate, Stopwatch, History, Daily, Quake, Quiz, Hacker, Wifi, Sound, Motion, Podcast, Forecast, Noise, Alarm, Stock, Typhoon, Hot, Memo, Wheel, Translate, Guard, Todo, Ledger, Calc, Voice, Walkie, Macro, Score, Feishu, Book, Health, Train, Morse, Netease, WorkBuddy, Ximalaya, Recorder, Count };
 enum class SettingsPage : uint8_t { List, Wifi, Bluetooth, Brightness, Volume, Idle, Wake, City, Language, Contact };
 inline constexpr uint8_t kSettingsRows = 9;
 // Menu order: themed pages of up to eight (< 9, fitting 3 x 3 grid with breathing room; 学习 · 影音 has nine);
 // kMenuPages names them and kMenuStarts holds each page's first entry. The voice pages come first, 系统设置 ends the last page.
-inline constexpr std::array<App,49> kFunctions{
+// AI 控制器 (Codex) and 飞书提醒 (Feishu) are removed from the catalog; their App IDs stay reserved for NVS compatibility.
+inline constexpr std::array<App,51> kFunctions{
     App::Chat,App::Memo,App::Dictation, App::Translate,App::Ledger,App::Calc, App::Todo,App::Walkie,
-    App::Codex,App::Feishu,App::Monitor, App::Guard,App::Slides,App::Status, App::Focus,App::Alarm,
+    App::Monitor,App::Guard,App::Slides, App::Status,App::Focus,App::Alarm, App::WorkBuddy,App::Recorder,
     App::Calendar,App::Countdown,App::Stopwatch, App::Forecast,App::Typhoon,App::Quake, App::Train,App::History,
     App::Rate,App::Stock,App::Macro, App::News,App::Hot,App::Hacker, App::Quiz,App::Daily,
-    App::Book,App::Words,App::Morse,App::Radio, App::Podcast,App::Noise,App::Sound, App::Sonar,App::Score,
-    App::Torch,App::Alert,App::Wheel, App::Motion,App::Wifi,App::Qr, App::Health,App::Settings};
+    App::Book,App::Words,App::Morse,App::Radio, App::Podcast,App::Ximalaya, App::Noise,App::Sound,App::Sonar, App::Score,
+    App::Torch,App::Alert,App::Wheel, App::Motion,App::Wifi,App::Qr, App::Health,App::Netease,App::Settings};
 inline constexpr const char* kMenuPages[]{"小智 · 语音","电脑 · 办公","时间 · 气象","财经 · 资讯","学习 · 影音","工具 · 设置"};
-inline constexpr uint8_t kMenuStarts[]{0,8,16,24,32,41,kFunctions.size()};  // the last marks the end
+inline constexpr uint8_t kMenuStarts[]{0,8,16,24,32,42,kFunctions.size()};  // the last marks the end
 static_assert(std::size(kMenuStarts)==std::size(kMenuPages)+1);
 inline constexpr unsigned menuPageOf(unsigned index){unsigned p=0;while(index>=kMenuStarts[p+1])++p;return p;}
 // 百度热搜: the items kept, and the tag of the pinned one (Baidu's own tags: 1 新, 3 热).
@@ -69,8 +70,10 @@ constexpr bool speaksToo(App app){return app==App::Rate||app==App::Stock||app==A
 constexpr bool keepsListening(App app){return app==App::Memo||app==App::Translate;}
 // 语音指令 (App::Voice, not in the menu): 你好小智 opens it; one phrase, heard through 语音笔记's own XiaoZhi identity so
 // nothing reaches 小智语音's history or memory, opens a badge page or a Mac program.
-constexpr bool needsComputer(App app){return app==App::Dictation||app==App::Codex||app==App::Monitor||app==App::Guard||app==App::Feishu;}
-constexpr bool needsInternet(App app){return app==App::Home||app==App::Chat||app==App::Radio||app==App::Words||app==App::News||app==App::Rate||app==App::History||app==App::Daily||app==App::Quake||app==App::Quiz||app==App::Hacker||app==App::Podcast||app==App::Forecast||app==App::Stock||app==App::Macro||app==App::Typhoon||app==App::Hot||app==App::Memo||app==App::Translate||app==App::Voice||app==App::Train;}
+constexpr bool needsComputer(App app){return app==App::Dictation||app==App::Monitor||app==App::Guard||app==App::Recorder;}
+// Pages that stream the badge microphone over the computer link: 语音输入 (text) and 录音机 (raw audio saved as a file).
+constexpr bool streamsMicrophone(App app){return app==App::Dictation||app==App::Recorder;}
+constexpr bool needsInternet(App app){return app==App::Home||app==App::Chat||app==App::Radio||app==App::Words||app==App::News||app==App::Rate||app==App::History||app==App::Daily||app==App::Quake||app==App::Quiz||app==App::Hacker||app==App::Podcast||app==App::Netease||app==App::Ximalaya||app==App::Forecast||app==App::Stock||app==App::Macro||app==App::Typhoon||app==App::Hot||app==App::Memo||app==App::Translate||app==App::Voice||app==App::Train;}
 // 汇率: currencies offered on the phone setup page and by voice (ISO code, Chinese name).
 struct Currency { const char* code; const char* name; };
 inline constexpr Currency kCurrencies[]{{"CNY","人民币"},{"USD","美元"},{"EUR","欧元"},{"JPY","日元"},{"HKD","港币"},{"GBP","英镑"},{"KRW","韩元"},

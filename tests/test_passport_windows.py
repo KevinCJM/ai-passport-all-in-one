@@ -131,6 +131,40 @@ class SerialTest(unittest.TestCase):
             finally:
                 radio.loop.call_soon_threadsafe(radio.loop.stop); radio.thread.join(2)
 
+    def test_windows_rssi_uses_badge_rpc_with_api_token(self):
+        import passport_device
+        from types import SimpleNamespace
+        calls = []
+        async def fake_request(client, identity, token, path, data=None):
+            calls.append((identity, token, path, data))
+            return {'rssi': -47}
+        radio = passport_device.Radio('4C:11:AE:31:B9:FF', 'secret-token')
+        radio.client = SimpleNamespace(is_connected=True)
+        try:
+            with patch.object(passport_device, 'ble_request', fake_request):
+                self.assertEqual(radio.rpc('rssi'), {'ok': True, 'result': {'rssi': -47}})
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][1:], ('secret-token', '/rssi', None))
+        finally:
+            radio.loop.call_soon_threadsafe(radio.loop.stop); radio.thread.join(2)
+
+    def test_windows_rssi_uses_badge_rpc_with_api_token(self):
+        import passport_device
+        from types import SimpleNamespace
+        calls = []
+        async def fake_request(client, identity, token, path, data=None):
+            calls.append((identity, token, path, data))
+            return {'rssi': -47}
+        radio = passport_device.Radio('4C:11:AE:31:B9:FF', 'secret-token')
+        radio.client = SimpleNamespace(is_connected=True)
+        try:
+            with patch.object(passport_device, 'ble_request', fake_request):
+                self.assertEqual(radio.rpc('rssi'), {'ok': True, 'result': {'rssi': -47}})
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][1:], ('secret-token', '/rssi', None))
+        finally:
+            radio.loop.call_soon_threadsafe(radio.loop.stop); radio.thread.join(2)
+
     def test_gateway_command(self):
         from passport_computer_link import start_gateway
         with patch('passport_computer_link.subprocess.Popen') as popen:
@@ -181,7 +215,7 @@ class AssistantPageTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '未知操作'): controller.web_action({'action': 'rm'})
             state = controller.web_state()
             self.assertTrue(state['ip_location'] and state['paired'] and state['help'])
-            self.assertEqual([row[0] for row in state['features']][:2], ['语音输入', 'Codex'])
+            self.assertEqual([row[0] for row in state['features']], ['语音输入'])
 
 
 class StartMenuTest(unittest.TestCase):
@@ -203,13 +237,6 @@ class StartMenuTest(unittest.TestCase):
 
 
 class WindowsPathTest(unittest.TestCase):
-    def test_ai_sessions_skip_the_macos_process_scan(self):
-        # ps -axo / lsof do not exist on Windows; raising there emptied AI 控制器's conversation rows.
-        import passport_ai_sessions
-        with patch.object(passport_ai_sessions.sys, 'platform', 'win32'), patch('passport_ai_sessions.subprocess.run') as run:
-            self.assertEqual(passport_ai_sessions.AISessions.processes(None), [])
-        run.assert_not_called()
-
     def test_guard_over_bluetooth_tells_the_badge_and_lets_go_out_of_range(self):
         import passport_guard, passport_services
         linked, pushed, held = [True], [], []
@@ -226,6 +253,32 @@ class WindowsPathTest(unittest.TestCase):
         self.assertEqual(pushed, [passport_guard.USB])
         self.assertEqual(held[:6], [True] * 3 + [False] * 3)
         services.guard.lock.assert_not_called()
+
+    def test_guard_over_bluetooth_prefers_badge_rssi_and_falls_back_to_link_state(self):
+        import passport_guard, passport_services
+        reading, connected, asked = [-58], [True], []
+        def rpc(action):
+            asked.append(action)
+            if action == 'rssi':
+                if reading[0] == 'error': raise ConnectionError('badge has no /rssi')
+                return {'result': {'rssi': reading[0]}}
+            return {'result': {'connected': connected[0]}}
+        services = passport_services.Services.__new__(passport_services.Services)
+        services.sim = SimpleNamespace(physical_device=True, transport='ble', radio=SimpleNamespace(rpc=rpc))
+        with patch.object(passport_services.sys, 'platform', 'win32'):
+            self.assertEqual(services.guard_rssi(), -58)
+            self.assertEqual(asked, ['rssi'])  # real dBm from the badge, no status fallback
+            guard = passport_guard.Guard(services.guard_rssi, {}, None, lock=Mock(), idle=lambda: 0,
+                                         awake=SimpleNamespace(hold=Mock()), locked=lambda: False)
+            self.assertEqual(guard.tick()['guard']['phase'], passport_guard.PRESENT)
+            guard.lock.assert_not_called()
+            reading[0] = None
+            self.assertEqual(services.guard_rssi(), 'usb')
+            connected[0] = False
+            self.assertEqual(services.guard_rssi(), 'down')
+            reading[0] = 'error'
+            self.assertEqual(services.guard_rssi(), 'down')
+            self.assertEqual(guard.tick()['guard']['phase'], passport_guard.WAITING)
 
     def pair(self, statuses):
         """pair_device against a badge that answers `statuses` in turn; returns the error text or None."""

@@ -18,6 +18,29 @@ FRAME=1920      # 60 ms of 16 kHz PCM16: one Opus frame
 STOP=object()   # queued after the last frame: the utterance is complete
 HEAD=150        # bytes of the typed text shown on the device (its lines hold 160)
 _opus=None
+_ADPCM_STEPS=(7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,34,37,41,45,50,55,60,66,73,80,88,97,107,118,130,143,157,173,190,209,230,253,279,307,337,371,408,449,494,544,598,658,724,796,876,963,1060,1166,1282,1411,1552,1707,1878,2066,2272,2499,2749,3024,3327,3660,4026,4428,4871,5358,5894,6484,7132,7845,8630,9493,10442,11487,12635,13899,15289,16818,18500,20350,22385,24623,27086,29794,32767)
+_ADPCM_INDEX=(-1,-1,-1,-1,2,4,6,8)
+
+
+def adpcm_block(data,predictor,index,count):
+    """Decodes one IMA ADPCM block of 语音输入: predictor, step index and sample count, then the nibbles
+    (first sample in the high nibble, as imaBlock in the firmware's ima_adpcm.hpp writes them). Python 3.13
+    removed the standard audioop module this used to call (adpcm2lin), so the 4-bit IMA decode lives here."""
+    out=bytearray(count*2)
+    for i in range(count):
+        byte=data[5+(i>>1)]
+        code=(byte>>4) if not i&1 else byte&15
+        step=_ADPCM_STEPS[index]
+        delta=step>>3
+        if code&4:delta+=step
+        if code&2:delta+=step>>1
+        if code&1:delta+=step>>2
+        predictor=predictor-delta if code&8 else predictor+delta
+        predictor=32767 if predictor>32767 else -32768 if predictor<-32768 else predictor
+        index+=_ADPCM_INDEX[code&7]
+        index=0 if index<0 else 88 if index>88 else index
+        struct.pack_into('<h',out,i*2,predictor)
+    return bytes(out)
 
 
 def opus():
@@ -153,7 +176,7 @@ class BluetoothDictation:
         return reply['result']
 
     def open(self,context,target=None):
-        """target: AI 控制器's conversation (entered from there): the text and keys go to it, focused again first."""
+        """target: an optional conversation context whose focus is restored before typing."""
         self.close(); self.context=context; self.stop=threading.Event(); self.target=target
         self.stats.pop('error',None)
         self.services.require_dictation_permissions()
@@ -280,11 +303,10 @@ class BluetoothDictation:
         if kind==2:
             data=raw[12:12+length]
             if self.encoding:
-                import audioop
                 if len(data)<6:raise ValueError('short ADPCM block')
                 predictor,index,count=struct.unpack_from('<hBH',data)
                 if index>88 or not 1<=count<=310 or len(data)!=5+(count+1)//2:raise ValueError('invalid ADPCM block')
-                data=audioop.adpcm2lin(data[5:],2,(predictor,index))[0][:count*2]
+                data=adpcm_block(data,predictor,index,count)
             elif length%2:raise ValueError('unaligned PCM')
             self.recognizer.audio(data);self.stats['pcm_bytes']+=len(data)
         elif kind==5:self.publish('rec','正在录音')

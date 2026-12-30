@@ -81,7 +81,6 @@ void domainTests(Runtime& runtime) {
     runtime.tick(1600);
     CHECK(!runtime.model.focusFinished && !runtime.model.focusRunning && runtime.model.focusRemaining == 1400);
     CHECK(runtime.model.notificationsReceived == notifications);
-    CHECK(!runtime.codexNotice("hidden background event"));
     CHECK(runtime.active() == App::Radio);
     CHECK(runtime.switchTo(App::Focus) == Result::Ok);
     CHECK(!runtime.model.focusRunning);
@@ -89,11 +88,8 @@ void domainTests(Runtime& runtime) {
     runtime.tick(3000);
     CHECK(runtime.model.focusFinished && !runtime.model.focusRunning && runtime.model.noticeCount);
     CHECK(runtime.switchTo(App::Home) == Result::Ok);
-    CHECK(runtime.switchTo(App::Codex) == Result::Ok);
-    for (int i = 0; i < 100; ++i) CHECK(runtime.codexNotice("Codex：任务已完成，结果保存在电脑"));
-    CHECK(runtime.model.noticeCount == 8 && runtime.model.notificationsDropped == 93);
-    CHECK(!runtime.model.quotaKnown);
-    CHECK(runtime.switchTo(App::Home) == Result::Ok);
+    CHECK(runtime.switchTo(App::Codex) == Result::Invalid);
+    CHECK(runtime.switchTo(App::Feishu) == Result::Invalid);
     static Model pomo;
     pomo.focusPeriods={1,1,1};pomo.focusDuration=pomo.focusRemaining=1;
     uint64_t step=10;
@@ -117,7 +113,7 @@ void domainTests(Runtime& runtime) {
     puts("CASE_PASS foreground_only_timer_pause_notifications");
 }
 void settingsTests(Runtime& runtime){
-    CHECK(kFunctions.size()==49&&kFunctions.back()==App::Settings&&kFunctions[0]==App::Chat);
+    CHECK(kFunctions.size()==51&&kFunctions.back()==App::Settings&&kFunctions[0]==App::Chat);
     // Physical long-confirm emits Back: each step must follow the hierarchy.
     for(auto app:kFunctions){
         CHECK(runtime.switchTo(app)==Result::Ok);runtime.model.settingsPage=SettingsPage::List;
@@ -598,27 +594,6 @@ void calcTests(Runtime& runtime){
     CHECK(runtime.switchTo(App::Menu)==Result::Ok&&runtime.switchTo(App::Calc)==Result::Ok&&!m.calcCount);
     puts("CASE_PASS calc");
 }
-// 飞书提醒: the list, a message opened and closed, Up/Down through them, an empty page and a footer alert elsewhere.
-void feishuTests(Runtime& runtime){
-    auto& m=runtime.model;auto& v=m.page.feishu;
-    CHECK(runtime.switchTo(App::Feishu)==Result::Ok&&!v.count&&!m.feishuDetail);
-    const bool live=m.live;m.live=true;m.livePhase=LivePhase::Ready;uiRender(runtime);uiCapture("feishu_empty");
-    const char* rows[][2]{{"张三","明天上午十点在三楼会议室过一下发布计划，记得带上测试报告"},{"项目群","李四：构建已经通过了，可以合并"},{"老板","在吗？下午来我办公室一趟"},{"王五","收到"}};
-    v.count=4;v.mode=1;v.today=12;v.error[0]=v.note[0]=0;
-    for(unsigned i=0;i<4;++i){strcpy(v.items[i].from,rows[i][0]);strcpy(v.items[i].text,rows[i][1]);v.items[i].at=1793080800-i*600;v.items[i].vip=i==2;v.items[i].fresh=i<2;}
-    uiRender(runtime);uiCapture("feishu_list");
-    runtime.key(Key::Down,10);runtime.key(Key::Down,10);CHECK(m.feishuIndex==2&&!m.feishuDetail);
-    runtime.key(Key::Up,10);runtime.key(Key::Up,10);runtime.key(Key::Up,10);CHECK(m.feishuIndex==3);  // wraps
-    runtime.key(Key::Down,10);runtime.key(Key::Confirm,11);CHECK(m.feishuDetail&&m.feishuIndex==0);uiRender(runtime);uiCapture("feishu_detail");
-    runtime.key(Key::Confirm,12);CHECK(m.feishuDetail&&!m.confirmTaken);  // a second Confirm reads aloud (LiveServices), staying open
-    runtime.key(Key::Down,12);CHECK(m.feishuDetail&&m.feishuIndex==1);
-    runtime.key(Key::Back,13);CHECK(runtime.active()==App::Feishu&&!m.feishuDetail);  // back to the list first
-    runtime.key(Key::Back,14);CHECK(runtime.active()==App::Menu);
-    CHECK(runtime.switchTo(App::Feishu)==Result::Ok&&!v.count&&!m.feishuIndex);  // entering clears the old list
-    CHECK(runtime.switchTo(App::Stopwatch)==Result::Ok);strcpy(m.macNote,"飞书·老板：在吗？下午来我办公室一趟");m.feishuVip=true;
-    uiRender(runtime);uiCapture("feishu_footer_alert");m.macNote[0]=0;m.live=live;
-    puts("CASE_PASS feishu");
-}
 // 记分牌: Up/Down score, Confirm undoes, long Up changes the rule only before the first point, a second long Down
 // starts over; games, deuce, the serve and the match under 乒乓球, the 羽毛球 cap, 自由计分 past the record; kept on leaving.
 void scoreTests(Runtime& runtime){
@@ -684,7 +659,7 @@ void scoreTests(Runtime& runtime){
     CHECK(runtime.longKey(false,1019)&&runtime.longKey(false,1019)&&s.fresh());while(s.rule)CHECK(runtime.longKey(true,1019));
     puts("CASE_PASS score");
 }
-// 对讲机: a call opens it from any page and goes back when over; keys keep it; the channel and talks.
+
 void walkieTests(Runtime& runtime){
     auto& m=runtime.model;
     CHECK(runtime.switchTo(App::Radio)==Result::Ok);
@@ -1547,9 +1522,9 @@ static MenuLayout sampleCustomMenu(){
 }
 static void menuLayoutTests(Runtime& runtime){
     auto layout=defaultMenuLayout();CHECK(layout.valid());CHECK(runtime.configureMenu(layout));
-    CHECK(runtime.menuView().count==49&&runtime.menuView().pages==6);
+    CHECK(runtime.menuView().count==kFunctions.size()&&runtime.menuView().pages==6);
     for(auto app:kFunctions)if(menuCategory(app)==0)layout.show(app,false);
-    CHECK(runtime.configureMenu(layout));printf("MENU_HIDDEN pages=%u count=%u\n",runtime.menuView().pages,runtime.menuView().count);CHECK(runtime.menuView().pages==5&&runtime.menuView().count==41);
+    CHECK(runtime.configureMenu(layout));printf("MENU_HIDDEN pages=%u count=%u\n",runtime.menuView().pages,runtime.menuView().count);CHECK(runtime.menuView().pages==5&&runtime.menuView().count==kFunctions.size()-8);
     runtime.switchTo(App::Menu);runtime.key(Key::Confirm,0);CHECK(runtime.active()!=App::Chat);
     // Unpaged grid: nine a screen in the user's order, no page names; long Down jumps to the next screen.
     layout=defaultMenuLayout();layout.mode=MenuLayout::Continuous;std::reverse(layout.order[1],layout.order[1]+layout.catalogCount);
@@ -1560,7 +1535,7 @@ static void menuLayoutTests(Runtime& runtime){
     for(unsigned i=0;i+1<kFunctions.size();++i){const auto before=runtime.menuPosition();runtime.key(Key::Down,0);CHECK(runtime.menuPosition()==(before+1)%kFunctions.size());CHECK(runtime.menuWindowStart()==runtime.menuPosition()/9*9);}
     CHECK(runtime.longKey(false,0));CHECK(runtime.menuPosition()==18);CHECK(runtime.longKey(true,0)&&runtime.longKey(true,0)&&runtime.longKey(true,0));CHECK(runtime.menuPosition()==45);
     // Compact list: the same order as the grid, seven rows that scroll with the selection.
-    layout.mode=MenuLayout::List;CHECK(runtime.configureMenu(layout));CHECK(runtime.menuView().pages==1&&runtime.menuView().count==49);
+    layout.mode=MenuLayout::List;CHECK(runtime.configureMenu(layout));CHECK(runtime.menuView().pages==1&&runtime.menuView().count==kFunctions.size());
     runtime.switchTo(App::Settings);runtime.switchTo(App::Menu);CHECK(runtime.menuPosition()==0&&runtime.menuWindowStart()==0);uiRender(runtime);uiCapture("menu_list_top");
     for(unsigned i=0;i<10;++i)runtime.key(Key::Down,0);
     CHECK(runtime.menuPosition()==10&&runtime.menuWindowStart()==4);uiRender(runtime);uiCapture("menu_list_scroll");
@@ -1670,6 +1645,35 @@ extern "C" void app_main() {
     sample("wifi_connected", runtime);
     uiInit();
     CHECK(runtime.init(settings));
+    {
+        auto& dm=runtime.model;
+        for(const App dapp:{App::Netease,App::WorkBuddy}){
+            printf("DIAG_ENTER app=%d heap=%u\n",int(dapp),unsigned(esp_get_free_heap_size()));
+            CHECK(runtime.switchTo(dapp)==Result::Ok);
+            dm.livePhase=LivePhase::Ready;
+            const unsigned views=dapp==App::Netease?4:6;
+            for(unsigned nv=0;nv<views;++nv){
+                if(dapp==App::Netease){
+                    auto& v=dm.page.netease; v=NeteaseView{}; v.view=static_cast<uint8_t>(nv); v.count=10; v.total=400; v.start=0;
+                    v.pos=37; v.dur=215; strcpy(v.status,"正在播放：测试歌曲"); strcpy(v.nick,"测试用户");
+                    strcpy(v.qr,"https://music.163.com/login?codekey=8f2a1c9b7d6e5f40312233445566778899aabbccddeeff00");
+                    for(unsigned r=0;r<NeteaseView::kRows;++r){strcpy(v.rows[r].name,"很长的中文歌曲名字测试一下显示效果");strcpy(v.rows[r].note,"03:45");}
+                    for(unsigned l=0;l<4;++l)strcpy(v.lyrics[l],"这是一行歌词用于测试排版效果");
+                }else{
+                    auto& v=dm.page.wb; v=WbView{}; v.view=static_cast<uint8_t>(nv); v.online=true; v.creditKnown=true; v.remain=3070.69f; v.total=5293.0f; v.baseRemain=70.69f; v.baseTotal=500.0f; v.bonusRemain=3000.0f; v.bonusTotal=3000.0f; v.expireAmount=70.69f; v.expireDays=2; strcpy(v.expireTime,"2026-12-31 23:59"); strcpy(v.expireLabel,"体验版套餐"); v.count=3; v.battery=88; v.elapsed=42;
+                    const char* st[3]={"RUNNING","NEED_APPROVAL","COMPLETED"};
+                    for(unsigned t=0;t<WbView::kTasks;++t){strcpy(v.tasks[t].state,st[t]);strcpy(v.tasks[t].name,"很长的任务名称用于测试换行与截断效果");strcpy(v.tasks[t].model,"deepseek-v4.1-flash");strcpy(v.tasks[t].msg,"正在整理文档并检查配置");v.tasks[t].credit=12.5f;}
+                    strcpy(v.tool,"bash"); strcpy(v.hint,"sudo rm -rf /tmp/wb-test/cache-dir --verbose --preserve-permissions # cleanup old build artifacts and logs from previous runs of the project"); strcpy(v.note,"确认放行 · 长按下键拒绝");
+                    strcpy(v.text,"请选择要执行的方案：继续发布还是先回滚？"); v.optCount=4; for(unsigned o=0;o<4;++o)strcpy(v.opts[o],"选项一：继续发布当前版本"); v.ans=1; v.multi=0;
+                    strcpy(v.status,"已发送");
+                }
+                printf("DIAG_RENDER_BEGIN app=%d view=%u\n",int(dapp),nv);
+                uiRender(runtime);
+                printf("DIAG_RENDER_OK app=%d view=%u heap=%u\n",int(dapp),nv,unsigned(esp_get_free_heap_size()));
+            }
+        }
+        puts("DIAG_DONE");
+    }
     printf("MENU_BOOT mode=%u visible=%u pages=%u\n",runtime.menuLayout().mode,runtime.menuView().count,runtime.menuView().pages);
     // Screenshot fixture from the supplied reference; production uses native IP weather.
     runtime.model.weatherReading.update("杭州","小毛毛雨",24.7,21,31,85,51,161);
@@ -1765,42 +1769,6 @@ extern "C" void app_main() {
         report("empty","没有听清，请再说一次",typed,"34 字 · 14:05");uiRender(runtime);uiCapture("dictation_empty");
     }
     runtime.switchTo(App::Home);
-    // Explicit UI fixtures; none are reported as live account or sensor data.
-    {const auto at=[](int seconds){return static_cast<uint32_t>(time(nullptr)+seconds);};auto& q=runtime.model.quotas;
-    q[0]={true,24,300,at(2*3600+10*60)};q[1]={true,11,10080,at(6*86400+3*3600)};q[2]={};    // Codex
-    q[3]={true,0,300,at(3600+30*60)};q[4]={true,74,10080,at(86400+15*3600)};q[5]={};        // Claude Code
-    q[6]={true,8,300,at(3*3600)};q[7]={true,2,300,at(3*3600)};q[8]={true,0,300,at(3*3600)}; // Pro, Flash, 第三方
-    q[9]={true,38,43200,at(20*86400)};q[10]={true,12,43200,at(20*86400)};q[11]={};          // Cursor
-    q[12]={true,5,300,at(4*3600)};q[13]={};q[14]={};}                                         // OpenCode Go
-    runtime.switchTo(App::Codex);runtime.model.quotaPage=0;uiRender(runtime);uiCapture("codex_quota");
-    runtime.key(Key::Down,0);CHECK(runtime.model.quotaPage==1);uiRender(runtime);uiCapture("codex_quota_page2");
-    runtime.key(Key::Up,0);CHECK(runtime.model.quotaPage==0);runtime.key(Key::Up,0);CHECK(runtime.model.quotaPage==4);uiRender(runtime);uiCapture("codex_quota_last");
-    runtime.key(Key::Down,0);CHECK(runtime.model.quotaPage==0);
-    runtime.model.quotaPage=2;uiRender(runtime);uiCapture("codex_quota_gemini");
-    runtime.switchTo(App::Home);runtime.switchTo(App::Codex);CHECK(runtime.model.quotaPage==0);  // entering selects the first row
-    {   // AI 控制器: row hints, a tool's conversations, 语音输入 opened on one and Back to them.
-        auto& m=runtime.model;m.aiRows[0][1]=1;m.aiRows[1][0]=2;m.aiRows[3][0]=1;  // Codex running; Claude Code: 2 new replies; Cursor 1
-        uiRender(runtime);uiCapture("ai_rows");
-        runtime.key(Key::Down,0);runtime.key(Key::Confirm,0);CHECK(m.aiLevel==1&&m.confirmTaken&&m.page.ai.count==0&&!m.page.ai.loaded);
-        uiRender(runtime);uiCapture("ai_list_loading");
-        auto& v=m.page.ai;v.loaded=true;v.count=3;
-        v.items[0]={"fbe92ef9","AI 控制器","AI-Passport","下面是「AI 控制器」的分析和设计。先查了各家 AI 的会话文件和完成信号",3,2};
-        v.items[1]={"716fef56","Gemini 不可用问题","ai-passport","",1,0};
-        v.items[2]={"c89cd35d","远端main分支最新代码标题","ai-passport","都推送好了",2,1064};
-        uiRender(runtime);uiCapture("ai_list");
-        runtime.key(Key::Down,0);CHECK(m.aiIndex==1);uiRender(runtime);uiCapture("ai_list_running");
-        runtime.key(Key::Up,0);runtime.key(Key::Up,0);CHECK(m.aiIndex==2);
-        runtime.key(Key::Back,0);CHECK(m.aiLevel==0&&runtime.active()==App::Codex&&m.quotaPage==1);
-        runtime.key(Key::Confirm,0);CHECK(m.aiLevel==1);
-        // LiveServices opens one: 语音输入 types into it, and its Back comes back to the list.
-        m.aiDictation=true;CHECK(runtime.switchTo(App::Dictation)==Result::Ok&&m.aiDictation);uiRender(runtime);uiCapture("ai_dictation");
-        runtime.key(Key::Back,0);CHECK(runtime.active()==App::Codex&&m.aiLevel==1&&m.quotaPage==1&&!m.aiDictation);
-        runtime.switchTo(App::Home);runtime.switchTo(App::Codex);CHECK(m.aiLevel==0&&m.quotaPage==0);
-        m.aiDictation=true;runtime.switchTo(App::Dictation);runtime.switchTo(App::Home);CHECK(!m.aiDictation);  // left another way
-        runtime.switchTo(App::Codex);runtime.model.quotaPage=4;runtime.key(Key::Confirm,0);CHECK(m.aiLevel==1);  // every row lists (OpenCode)
-        runtime.key(Key::Back,0);CHECK(m.aiLevel==0&&m.quotaPage==4);
-        m.aiRows[0][1]=m.aiRows[1][0]=m.aiRows[3][0]=0;
-    }
     {   // Pomodoro fixture: third focus round, 18:23 left; then the same round paused.
         runtime.switchTo(App::Focus);auto& p=runtime.model;const auto saved=std::make_tuple(p.focusRunning,p.focusRemaining,p.focusRounds,p.focusDeadline);
         p.focusRounds=2;p.focusRemaining=1103;p.focusRunning=true;p.focusDeadline=~0ULL;
@@ -1916,7 +1884,7 @@ extern "C" void app_main() {
     domainTests(runtime);
     settingsTests(runtime);
     powerTests(runtime);
-    slidesTests(runtime);alertTests(runtime);statusTests(runtime);wheelTests(runtime);translateTests(runtime);guardTests(runtime);todoTests(runtime);ledgerTests(runtime);healthTests(runtime);trainTests(runtime);calcTests(runtime);morseTests(runtime);scoreTests(runtime);feishuTests(runtime);walkieTests(runtime);voiceCommandTests(runtime);voiceAddTests(runtime);toolPagesTests(runtime);
+    slidesTests(runtime);alertTests(runtime);statusTests(runtime);wheelTests(runtime);translateTests(runtime);guardTests(runtime);todoTests(runtime);ledgerTests(runtime);healthTests(runtime);trainTests(runtime);calcTests(runtime);morseTests(runtime);scoreTests(runtime);walkieTests(runtime);voiceCommandTests(runtime);voiceAddTests(runtime);toolPagesTests(runtime);
     bleTests(runtime);
     identityUploadTests(runtime);
     failureTests(runtime);

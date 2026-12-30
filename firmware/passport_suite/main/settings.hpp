@@ -129,7 +129,7 @@ public:
 };
 // 电子书: the computer's assistant tidies a txt (one indented paragraph a line) and cuts its UTF-8 into 4 KiB chunks
 // (scripts/passport_books.py); the badge lays pages out itself, in the font size chosen. It keeps chunks lo..hi-1 of one
-// book in a ring of flash sectors, chunk c in sector c % slots: the first 1 MiB of the "storage" partition (the stock
+// book in a ring of flash sectors, chunk c in sector c % slots: the whole 2 MiB "storage" partition (the stock
 // firmware's files, unused since), "userdata" on the simulator. A chunk is a BookChunk header (its offset in the book
 // and length) and its text. BookMeta (size: the book's bytes) and the place read (a byte offset) live in NVS.
 struct BookMeta {
@@ -143,7 +143,7 @@ static_assert(sizeof(BookChunk) == 16);
 class BookStore {
 public:
     static constexpr size_t kSector = 4096, kText = 768;  // kText: more than a page holds, with its NUL
-    static constexpr unsigned kMaxSlots = 256;             // 1 MiB
+    static constexpr unsigned kMaxSlots = 512;             // 2 MiB
     static uint16_t slots();                               // 0: no flash for books
     static void load(BookMeta& meta, uint32_t& place);     // id 0: no book
     static bool savePlace(uint32_t place);

@@ -31,6 +31,7 @@ class AudioPipe {
     SemaphoreHandle_t stopped_{};
     std::atomic<bool> stopping_{}, ready_{};
     void *encoder_{}, *decoder_{};
+    uint32_t encoderGeneration_{};
     uint32_t decoderRate_{};
     bool aac_{};  // Radio decodes AAC (Qingting HLS) instead of MP3
     uint8_t *input_{}, *output_{};
@@ -57,6 +58,7 @@ class AudioPipe {
         bool armed{}, pending{}, recording{};
     } *voice_{};
     size_t memoryReserve()const;
+    bool openEncoder(uint32_t generation);
     bool encode(const uint8_t* data,size_t length);
     bool openOpusDecoder(uint32_t rate);
     void prepareFailure(unsigned stage,bool count=true);
@@ -77,6 +79,9 @@ public:
     std::atomic<unsigned> encoderFree{};
     unsigned encoderBitrate{24000};  // speech; 语音指令 uses less so its phrase fits while it connects (start resets it)
     bool start(App app,uint32_t generation,bool native=false,uint32_t nativeRate=48000,bool aac=false);
+    // Opens the Opus encoder before the cloud connection (语音笔记/翻译/指令/所在城市/汇率): TLS fragments the heap,
+    // and on pages that cannot lend their UI block to the codecs the encoder's 24 KiB piece no longer fits afterwards.
+    bool preopenEncoder(uint32_t generation,int bitrate=24000);
 #ifdef PASSPORT_DEVICE
     void nativeOutput(NativeOutput callback,void* context){nativeOutput_=callback;nativeContext_=context;}
     bool nativeInput(uint8_t type,const uint8_t* data,size_t length);

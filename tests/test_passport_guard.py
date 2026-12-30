@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest import TestCase
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
-from passport_guard import Guard,PRESENT,LEAVING,LOCKED,USB,WAITING,ABSOLUTE
+from passport_guard import Guard,WAITING,PRESENT,LEAVING,LOCKED,USB,ABSOLUTE
 
 
 class FakeAwake:
@@ -53,6 +53,10 @@ class GuardTests(TestCase):
         w=World();w.guard.configure('cfg:1001');w.run(3)
         w.signal=None;w.run(4);self.assertEqual(w.locks,[])
         w.run(2);self.assertEqual(len(w.locks),1)
+
+    def test_no_signal_ever_does_not_lock_on_opening(self):
+        w=World();w.signal=None;w.guard.configure('cfg:1001')
+        state=w.run(60);self.assertEqual(state['guard']['phase'],WAITING);self.assertEqual(w.locks,[])
 
     def test_calibration_moves_the_line(self):
         w=World();w.run(5,signal=-58);w.guard.configure('cal:2101')

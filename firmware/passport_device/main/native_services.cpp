@@ -1,5 +1,6 @@
 #include "tool_tasks.hpp"
 #include "native_services.hpp"
+extern "C" bool passport_ble_active(void);  // main.cpp: BLE stack (host or controller) still holds its heap
 #include "board.hpp"
 #include "network_policy.hpp"
 #include "word_list.hpp"
@@ -33,6 +34,9 @@
 
 extern "C" unsigned passport_last_failed_allocation();
 namespace passport {
+// Storage for the active service's session (native_services.hpp): shared by Netease and Ximalaya.
+namespace {alignas(16) unsigned char serviceSessionStorage[kServiceSessionArena];}
+void* serviceSessionArena(){return serviceSessionStorage;}
 namespace {
 // XiaoZhi's settings check, as its own firmware calls it (CONFIG_OTA_URL); "activate" is appended to poll a binding.
 constexpr char kXiaozhiOta[]="https://api.tenclass.net/xiaozhi/ota/";
@@ -54,7 +58,7 @@ template<size_t N> void decoded(char(&to)[N],const char* from){copy(to,from);per
 void urlEncode(char* out,size_t capacity,const char* text);  // below
 }
 NativeServices::NativeServices(AudioPipe& audio,Reply reply,void* context):audio_(audio),reply_(reply),context_(context){
-    actions_=xQueueCreate(4,sizeof(Job));configASSERT(actions_);nvs_handle_t h;uint8_t allowed=0;
+    actions_=xQueueCreate(8,sizeof(Job));configASSERT(actions_);nvs_handle_t h;uint8_t allowed=0;
     if(nvs_open("device",NVS_READONLY,&h)==ESP_OK){nvs_get_u8(h,"ip_location",&allowed);nvs_close(h);}allowed_=allowed==1;
 }
 bool NativeServices::allowLocation(bool allowed){
@@ -200,7 +204,7 @@ bool NativeServices::request(App app,uint32_t generation,uint32_t request,const 
     if(!network_&&app!=App::Macro){const char* lines[]{"请先连接 WiFi，或使用 USB PPP","","",""};publish(job,"未联网",app==App::Home?"ready":"error","--",lines);return true;}
     // Only these tasks keep running and read actions_; a one-shot fetch would drop the action, so the request
     // waits as the next job instead and its answer replaces the running fetch's (whose request is then stale).
-    const bool reads=app==App::Chat||app==App::Radio||app==App::Podcast||app==App::Words||app==App::Daily||app==App::Quiz||app==App::Hot||app==App::News||(app==App::Train&&strcmp(operation,"speak"))||keepsListening(app)||app==App::Voice||speaksOnce(app)||(speaksToo(app)&&!strcmp(operation,"toggle"));
+    const bool reads=app==App::Chat||app==App::Radio||app==App::Podcast||app==App::Words||app==App::Netease||app==App::Ximalaya||app==App::Daily||app==App::Quiz||app==App::Hot||app==App::News||(app==App::Train&&strcmp(operation,"speak"))||keepsListening(app)||app==App::Voice||speaksOnce(app)||(speaksToo(app)&&!strcmp(operation,"toggle"));
     if(reads&&task_&&!finished_&&owner_.load()==generation)return xQueueSend(actions_,&job,0)==pdTRUE;
     pending_=job;pendingReady_=true;pendingSince_=esp_timer_get_time();memoryWaiting_=false;return true;
 }
@@ -220,24 +224,34 @@ void logVoice(const char* tag,const char* text){
     memcpy(voiceLog+voiceLogUsed,line,n+1);voiceLogUsed+=n;
 }}
 void voiceTimes(char* out,size_t size,bool log){snprintf(out,size,log?"{\"voice_ms\":[%d,%d,%d,%d,%d,%d],\"voice_log\":\"%s\"}":"[%d,%d,%d,%d,%d,%d]",voiceMs[0].load(),voiceMs[1].load(),voiceMs[2].load(),voiceMs[3].load(),voiceMs[4].load(),voiceMs[5].load(),voiceLog);}
+void NativeServices::needMemory(bool need){
+    if(!need){memoryNeed_.store(false);return;}
+    if(memoryNeed_.exchange(true))return;
+    // main() sees memoryNeed and calls bleStop; wait until NimBLE/controller memory is really back (70 ms).
+    for(unsigned i=0;i<200&&passport_ble_active()&&!cancelled();++i)vTaskDelay(pdMS_TO_TICKS(15));
+}
 void NativeServices::poll(){
-    if(task_&&finished_.load()){vTaskDelete(task_);task_=nullptr;finished_=false;busy_=false;}
+    if(task_&&finished_.load()){vTaskDelete(task_);task_=nullptr;finished_=false;busy_=false;memoryNeed_=false;}
     // 语音唤醒 holds about 57 KB while it listens; main stops it first (LiveServices::nativeBusy), then this starts.
     if(!task_&&pendingReady_&&!tools::codecHolding()&&(uiPreparedFor(pending_.app)||(!strcmp(pending_.operation,"probe")&&uiPreparedFor(App::Home)))){current_=pending_;owner_=current_.generation;finished_=false;xQueueReset(actions_);
         // Radio and Words stream plain HTTP (openStream refuses TLS) and measured 3.3 KiB peak; the HTTPS pages
         // measured 3.3-4.9 KiB (stock chart the most), so 10 KiB keeps double that.
-        const unsigned stack=current_.app==App::Chat||transcribing()?32768:current_.app==App::Radio||current_.app==App::Podcast||current_.app==App::Words?8192:10240;
+        // Netease/Ximalaya stream MP3 on this task and need heap for the decoder beside the stack: the measured peak
+        // on these pages (including TLS calls) was ~9.3 KiB for Netease and ~6.3 KiB for Ximalaya, so 12 KiB keeps
+        // a margin and gives another 4 KiB back to the decoder / stream buffer while music plays.
+        const unsigned stack=current_.app==App::Chat||transcribing()?32768:(current_.app==App::Netease||current_.app==App::Ximalaya)?12288:current_.app==App::Radio||current_.app==App::Podcast||current_.app==App::Words?8192:10240;
         if(xTaskCreate(run,"native_online",stack,this,3,&task_)!=pdPASS){
             task_=nullptr;
             // NimBLE's deleted task stack is reclaimed by the idle task.
-            // 3 s: BLE's host stack and a just-ended tool task's stack come back only once the idle task reclaims them.
-            if(esp_timer_get_time()-pendingSince_<3000000){if(!memoryWaiting_){publish(current_,"正在释放连接资源","loading");memoryWaiting_=true;}}
+            // 6 s: after a BLE connection + active scan + codec handover, NimBLE's host stack and the just-ended
+            // tool task's stack come back only once the idle task reclaims them; 3 s was too tight after 离座锁屏.
+            if(esp_timer_get_time()-pendingSince_<6000000){if(!memoryWaiting_){publish(current_,"正在释放连接资源","loading");memoryWaiting_=true;}}
             else{pendingReady_=false;error_=ESP_ERR_NO_MEM;publish(current_,"内存不足","error");}
         }else{pendingReady_=false;busy_=true;memoryWaiting_=false;error_=0;if(current_.app==App::Chat||transcribing()){voiceFrom=pendingSince_;for(auto& v:voiceMs)v=-1;stamp(0);logVoice("开始",transcribing()?"语音":"聊天");}}
     }
 }
-void NativeServices::run(void* context){auto& self=*static_cast<NativeServices*>(context);self.work();self.closeSocket();self.prerolling_=false;self.preroll_.reset();if((self.current_.app==App::Chat&&strcmp(self.current_.operation,"probe"))||self.transcribing()||self.current_.app==App::Radio||self.current_.app==App::Podcast||self.current_.app==App::Words||self.current_.app==App::Daily||self.current_.app==App::Feishu)self.audio_.stop();self.ready_=self.listening_=self.speaking_=self.playing_=self.online_=false;self.finished_=true;vTaskSuspend(nullptr);}
-void NativeServices::work(){if(cancelled())return;if(!strcmp(current_.operation,"speak"))memo();else if(!strcmp(current_.operation,"locate"))locate();else if(current_.app==App::Home)home();else if(current_.app==App::Chat)chat();else if(current_.app==App::Radio)media();else if(current_.app==App::Podcast)podcast();else if(current_.app==App::Words)words();else if(current_.app==App::News)news();else if(current_.app==App::Rate)rates();else if(current_.app==App::History)history();else if(current_.app==App::Daily)daily();else if(current_.app==App::Quake)quake();else if(current_.app==App::Quiz)quiz();else if(current_.app==App::Hacker)hacker();else if(current_.app==App::Forecast)forecast();else if(current_.app==App::Stock)stock();else if(current_.app==App::Macro)macro();else if(current_.app==App::Typhoon)typhoon();else if(current_.app==App::Train)train();else if(current_.app==App::Hot)hot();else if(current_.app==App::Feishu)sayText();else if(transcribing())memo();stackFree_=uxTaskGetStackHighWaterMark(nullptr);}
+void NativeServices::run(void* context){auto& self=*static_cast<NativeServices*>(context);self.work();self.closeSocket();self.prerolling_=false;self.preroll_.reset();if((self.current_.app==App::Chat&&strcmp(self.current_.operation,"probe"))||self.transcribing()||self.current_.app==App::Radio||self.current_.app==App::Podcast||self.current_.app==App::Words||self.current_.app==App::Daily||self.current_.app==App::Netease||self.current_.app==App::Ximalaya)self.audio_.stop();self.ready_=self.listening_=self.speaking_=self.playing_=self.online_=false;self.memoryNeed_=false;self.finished_=true;vTaskSuspend(nullptr);}
+void NativeServices::work(){if(cancelled())return;if(!strcmp(current_.operation,"speak"))memo();else if(!strcmp(current_.operation,"locate"))locate();else if(current_.app==App::Home)home();else if(current_.app==App::Chat)chat();else if(current_.app==App::Radio)media();else if(current_.app==App::Podcast)podcast();else if(current_.app==App::Words)words();else if(current_.app==App::News)news();else if(current_.app==App::Rate)rates();else if(current_.app==App::History)history();else if(current_.app==App::Daily)daily();else if(current_.app==App::Quake)quake();else if(current_.app==App::Quiz)quiz();else if(current_.app==App::Hacker)hacker();else if(current_.app==App::Forecast)forecast();else if(current_.app==App::Stock)stock();else if(current_.app==App::Macro)macro();else if(current_.app==App::Typhoon)typhoon();else if(current_.app==App::Train)train();else if(current_.app==App::Hot)hot();else if(current_.app==App::Netease)netease();else if(current_.app==App::Ximalaya)ximalaya();else if(transcribing())memo();stackFree_=uxTaskGetStackHighWaterMark(nullptr);}
 // Once per boot: the clock synced (syncClock) and 小智's answer for each identity (cloudIdentity).
 namespace {bool clockTried;char cachedUrl[160],cachedToken[160];uint8_t cachedFor[6];}
 bool NativeServices::syncClock(){
@@ -797,15 +811,19 @@ bool NativeServices::cloudIdentity(const uint8_t* mac,const char* client,char* u
 }
 void NativeServices::chat(){
     const bool memo=transcribing();
+    // 语音指令 listens at once (below), so its page never shows the connecting; but not the first time after boot,
+    // whose clock and identity fetches would stall the microphone.
+    uint8_t own[6];esp_read_mac(own,ESP_MAC_WIFI_STA);own[0]|=2;
+    const bool early=memo&&current_.app==App::Voice&&wantListen_&&clockTried&&time(nullptr)>1700000000&&*cachedUrl&&!memcmp(cachedFor,own,6);
+    // Open Opus before anything else takes heap: pages that cannot lend their UI block to the codecs (汇率, 所在城市)
+    // only have a 24 KiB piece in one block while the heap is still whole (later TLS + clock leave 22 KiB pieces,
+    // 录音编码失败 on the first frame). Pages that lend their block get it from the codec arena instead.
+    if(memo&&!early)audio_.preopenEncoder(current_.generation,24000);
     ready_=listening_=speaking_=asr_=false;
     const bool probe=!strcmp(current_.operation,"probe");if(probe){cloudCheckOk_=false;++cloudChecks_;}connectAttempts_=0;
     struct Credentials{char url[512]{},token[1024]{},client[129]{},host[128]{},path[512]{},headers[1536]{};int port{443};};
     auto credentials=std::unique_ptr<Credentials>(new(std::nothrow)Credentials);if(!credentials){status("内存不足","error");return;}
     stt_[0]=answer_[0]=0;  // never show the last session's exchange
-    // 语音指令 listens at once (below), so its page never shows the connecting; but not the first time after boot,
-    // whose clock and identity fetches would stall the microphone.
-    uint8_t own[6];esp_read_mac(own,ESP_MAC_WIFI_STA);own[0]|=2;
-    const bool early=memo&&current_.app==App::Voice&&wantListen_&&clockTried&&time(nullptr)>1700000000&&*cachedUrl&&!memcmp(cachedFor,own,6);
     if(!early)status("云端连接中","loading");
     // 语音指令: listening starts now rather than once connected (a second or two later); the phrase waits in preroll_.
     prerolling_=stopSoon_=false;prerollUsed_=0;preroll_.reset();
@@ -958,7 +976,7 @@ void NativeServices::chat(){
 }
 namespace {
 // The badge's tools as 小智's model sees them (MCP tools/list). Names follow XiaoZhi's own firmware.
-constexpr char kMcpTools[]=R"({"tools":[{"name":"self.audio_speaker.set_volume","description":"设置胸牌扬声器音量 0-100。「大一点/小一点」先用 self.badge.query 查「设备」读当前值，一般每次加减 10-20。","inputSchema":{"type":"object","properties":{"volume":{"type":"integer","minimum":0,"maximum":100}},"required":["volume"]}},{"name":"self.screen.set_brightness","description":"设置胸牌屏幕亮度 10-100（10 最暗，不关屏）。相对调整先查「设备」。","inputSchema":{"type":"object","properties":{"brightness":{"type":"integer","minimum":10,"maximum":100}},"required":["brightness"]}},{"name":"self.badge.open_page","description":"在胸牌上打开一个功能页面，用户想看某功能或其内容（天气、股票、新闻等）时用。","inputSchema":{"type":"object","properties":{"page":{"type":"string","enum":["首页","功能列表","小智语音","语音笔记","语音输入","中英翻译","语音记账","语音计算器","待办提醒","对讲机","AI控制器","飞书提醒","电脑状态","离座锁屏","PPT翻页","状态牌","番茄钟","闹钟","万年历","倒数日","秒表","天气预报","台风路径","地震速报","高铁查询","历史今日","汇率","自选股","宏观雷达","财经新闻","百度热榜","HackerNews","知识问答","每日一句","电子书","背单词","摩斯电码","收音机","播客","白噪音","声音","蓝牙声纳","记分牌","手电筒","警示灯","随机转盘","移动监控","WiFi探测","二维码","健康记录","系统设置"]}},"required":["page"]}},{"name":"self.badge.add_item","description":"记一条内容并打开那一页，一次一条。text 写成对那一页直接说的话：闹钟「工作日7点半」，倒计时「5分钟」，待办「明天下午3点开会」，记账「午饭35元」，健康「喝水300毫升」「体重65公斤」，倒数日「春节2027年2月6日」，状态牌「开会中」，计算器「3加5乘2」，笔记「要记的话」，转盘「吃饭有烧烤、汉堡」，汇率「日元」，高铁「明天G7」，摩斯「SOS」（英文字母数字，翻成电码并播放）。失败按返回提示改写再试。","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["闹钟","倒计时","待办","记账","健康","倒数日","状态牌","计算器","笔记","转盘","汇率","高铁","摩斯"]},"text":{"type":"string"}},"required":["kind","text"]}},{"name":"self.badge.list_items","description":"列出某类内容，每条带序号（记账、健康只有今天的，笔记是最近 12 条）。删除或修改前先用它找到用户说的那条。","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["闹钟","待办","倒数日","记账","健康","笔记","自选股","汇率","高铁","状态牌","转盘"]}},"required":["kind"]}},{"name":"self.badge.delete_item","description":"删除 list_items 列出的第 index 条，一次一条。胸牌显示这条，用户长按下键确认后才删除，之后告诉用户「请长按下键确认删除」。只删对得上的；对不上或有多条相似时先问用户。","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["闹钟","待办","倒数日","记账","健康","笔记","自选股","汇率","高铁","状态牌","转盘"]},"index":{"type":"integer","minimum":1}},"required":["kind","index"]}},{"name":"self.badge.update_item","description":"修改 list_items 列出的第 index 条。闹钟：开启/关闭/每天/工作日/仅一次/改时间；待办：完成/未完成/改时间。改时间时 text 写新时间，如「7点半」「明天下午4点」。","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["闹钟","待办"]},"index":{"type":"integer","minimum":1},"action":{"type":"string","enum":["开启","关闭","每天","工作日","仅一次","改时间","完成","未完成"]},"text":{"type":"string"}},"required":["kind","index","action"]}},{"name":"self.badge.control","description":"胸牌上的操作。白噪音播放的 text 可写雨声/海浪/粉红噪音/棕噪音/白噪音；息屏时间的 value 是分钟，摩斯速度的 value 是 WPM（5-30）。","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["倒计时暂停","倒计时继续","倒计时停止","番茄钟开始","番茄钟暂停","番茄钟重置","秒表开始","秒表暂停","秒表清零","白噪音播放","红方加分","蓝方加分","撤销上一分","记分重开","立即锁屏","AI全部已读","息屏","状态牌常亮","状态牌不常亮","清除已完成待办","语音唤醒开","语音唤醒关","说功能名跳转开","说功能名跳转关","打开Mac程序开","打开Mac程序关","连电脑常亮开","连电脑常亮关","息屏时间","摩斯听码","摩斯发报","摩斯码表","摩斯速度"]},"text":{"type":"string"},"value":{"type":"integer"}},"required":["action"]}},{"name":"self.badge.query","description":"读胸牌上的数据来回答：设备（音量、亮度、电量、网络），记账（今天合计），闹钟（下一个和全部、倒计时），待办，健康（今天喝水和最近测量），倒数日（剩几天），天气，AI额度，摩斯（练习等级、速度）。","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["设备","记账","闹钟","待办","健康","倒数日","天气","AI额度","摩斯"]}},"required":["kind"]}}]})";
+constexpr char kMcpTools[]=R"({"tools":[{"name":"self.audio_speaker.set_volume","description":"设置胸牌扬声器音量 0-100。「大一点/小一点」先用 self.badge.query 查「设备」读当前值，一般每次加减 10-20。","inputSchema":{"type":"object","properties":{"volume":{"type":"integer","minimum":0,"maximum":100}},"required":["volume"]}},{"name":"self.screen.set_brightness","description":"设置胸牌屏幕亮度 10-100（10 最暗，不关屏）。相对调整先查「设备」。","inputSchema":{"type":"object","properties":{"brightness":{"type":"integer","minimum":10,"maximum":100}},"required":["brightness"]}},{"name":"self.badge.open_page","description":"在胸牌上打开一个功能页面，用户想看某功能或其内容（天气、股票、新闻等）时用。","inputSchema":{"type":"object","properties":{"page":{"type":"string","enum":["首页","功能列表","小智语音","语音笔记","语音输入","中英翻译","语音记账","语音计算器","待办提醒","对讲机","电脑状态","离座锁屏","PPT翻页","状态牌","番茄钟","闹钟","万年历","倒数日","秒表","天气预报","台风路径","地震速报","高铁查询","历史今日","汇率","自选股","宏观雷达","财经新闻","百度热榜","HackerNews","知识问答","每日一句","电子书","背单词","摩斯电码","收音机","播客","白噪音","声音","蓝牙声纳","记分牌","手电筒","警示灯","随机转盘","移动监控","WiFi探测","二维码","健康记录","网易云","系统设置"]}},"required":["page"]}},{"name":"self.badge.add_item","description":"记一条内容并打开那一页，一次一条。text 写成对那一页直接说的话：闹钟「工作日7点半」，倒计时「5分钟」，待办「明天下午3点开会」，记账「午饭35元」，健康「喝水300毫升」「体重65公斤」，倒数日「春节2027年2月6日」，状态牌「开会中」，计算器「3加5乘2」，笔记「要记的话」，转盘「吃饭有烧烤、汉堡」，汇率「日元」，高铁「明天G7」，摩斯「SOS」（英文字母数字，翻成电码并播放）。失败按返回提示改写再试。","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["闹钟","倒计时","待办","记账","健康","倒数日","状态牌","计算器","笔记","转盘","汇率","高铁","摩斯"]},"text":{"type":"string"}},"required":["kind","text"]}},{"name":"self.badge.list_items","description":"列出某类内容，每条带序号（记账、健康只有今天的，笔记是最近 12 条）。删除或修改前先用它找到用户说的那条。","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["闹钟","待办","倒数日","记账","健康","笔记","自选股","汇率","高铁","状态牌","转盘"]}},"required":["kind"]}},{"name":"self.badge.delete_item","description":"删除 list_items 列出的第 index 条，一次一条。胸牌显示这条，用户长按下键确认后才删除，之后告诉用户「请长按下键确认删除」。只删对得上的；对不上或有多条相似时先问用户。","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["闹钟","待办","倒数日","记账","健康","笔记","自选股","汇率","高铁","状态牌","转盘"]},"index":{"type":"integer","minimum":1}},"required":["kind","index"]}},{"name":"self.badge.update_item","description":"修改 list_items 列出的第 index 条。闹钟：开启/关闭/每天/工作日/仅一次/改时间；待办：完成/未完成/改时间。改时间时 text 写新时间，如「7点半」「明天下午4点」。","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["闹钟","待办"]},"index":{"type":"integer","minimum":1},"action":{"type":"string","enum":["开启","关闭","每天","工作日","仅一次","改时间","完成","未完成"]},"text":{"type":"string"}},"required":["kind","index","action"]}},{"name":"self.badge.control","description":"胸牌上的操作。白噪音播放的 text 可写雨声/海浪/粉红噪音/棕噪音/白噪音；息屏时间的 value 是分钟，摩斯速度的 value 是 WPM（5-30）。","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["倒计时暂停","倒计时继续","倒计时停止","番茄钟开始","番茄钟暂停","番茄钟重置","秒表开始","秒表暂停","秒表清零","白噪音播放","红方加分","蓝方加分","撤销上一分","记分重开","立即锁屏","息屏","状态牌常亮","状态牌不常亮","清除已完成待办","语音唤醒开","语音唤醒关","说功能名跳转开","说功能名跳转关","打开Mac程序开","打开Mac程序关","连电脑常亮开","连电脑常亮关","息屏时间","摩斯听码","摩斯发报","摩斯码表","摩斯速度"]},"text":{"type":"string"},"value":{"type":"integer"}},"required":["action"]}},{"name":"self.badge.query","description":"读胸牌上的数据来回答：设备（音量、亮度、电量、网络），记账（今天合计），闹钟（下一个和全部、倒计时），待办，健康（今天喝水和最近测量），倒数日（剩几天），天气，摩斯（练习等级、速度）。","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["设备","记账","闹钟","待办","健康","倒数日","天气","摩斯"]}},"required":["kind"]}}]})";
 static_assert(sizeof(kMcpTools)<5600,"tools/list must fit mcp()'s reply");
 }
 // 语音指令: what came of a phrase sent on to 小智's model, as the page's notice: what it said, else what its tools did.
@@ -1136,22 +1154,8 @@ void NativeServices::sayTranslation(){
     if(client&&count<=0){esp_http_client_close(client);esp_http_client_cleanup(client);}
     if(!cancelled())status(played?"朗读完毕":"朗读失败，长按上键重试");
 }
-void NativeServices::speakText(const char* text){copy(sayText_,text);}
-// 飞书提醒: one message read aloud with the same Baidu speech, then the task ends.
-void NativeServices::sayText(){
-    auto url=std::unique_ptr<char[]>(new(std::nothrow)char[1800]);auto bytes=std::unique_ptr<uint8_t[]>(new(std::nothrow)uint8_t[1024]);
-    if(!url||!bytes){publish(current_,"内存不足","error");return;}
-    publish(current_,"正在朗读","loading");
-    const int n=snprintf(url.get(),1800,"https://fanyi.baidu.com/gettts?lan=zh&spd=5&source=web&text=");
-    urlEncode(url.get()+n,1800-n,sayText_);
-    esp_http_client_handle_t client=openStream(url.get(),8000,0,true);
-    const int count=client?esp_http_client_read(client,reinterpret_cast<char*>(bytes.get()),1024):-1;
-    const bool played=count>0&&playMp3(client,bytes.get(),1024,count);
-    if(client&&count<=0){esp_http_client_close(client);esp_http_client_cleanup(client);}
-    if(!cancelled())publish(current_,played?"朗读完毕":"朗读失败，按确认重试",played?"ready":"error");
-}
 esp_http_client_handle_t NativeServices::openStream(const char* url,int timeoutMs,uint32_t offset,bool secure){
-    esp_http_client_config_t config{};config.url=url;config.timeout_ms=timeoutMs;config.buffer_size=1024;config.buffer_size_tx=2048;config.addr_type=HTTP_ADDR_TYPE_INET;config.user_agent="AI-Passport/0.3";
+    esp_http_client_config_t config{};config.url=url;config.timeout_ms=timeoutMs;config.buffer_size=1024;config.buffer_size_tx=1024;config.addr_type=HTTP_ADDR_TYPE_INET;config.user_agent="AI-Passport/0.3";
     if(secure)config.crt_bundle_attach=esp_crt_bundle_attach;
     auto connection=esp_http_client_init(&config);if(!connection)return nullptr;esp_http_client_set_header(connection,"Icy-MetaData","0");
     if(offset){char range[32];snprintf(range,sizeof(range),"bytes=%lu-",static_cast<unsigned long>(offset));esp_http_client_set_header(connection,"Range",range);}
