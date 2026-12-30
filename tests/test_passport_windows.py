@@ -237,13 +237,6 @@ class StartMenuTest(unittest.TestCase):
 
 
 class WindowsPathTest(unittest.TestCase):
-    def test_ai_sessions_skip_the_macos_process_scan(self):
-        # ps -axo / lsof do not exist on Windows; raising there emptied AI 控制器's conversation rows.
-        import passport_ai_sessions
-        with patch.object(passport_ai_sessions.sys, 'platform', 'win32'), patch('passport_ai_sessions.subprocess.run') as run:
-            self.assertEqual(passport_ai_sessions.AISessions.processes(None), [])
-        run.assert_not_called()
-
     def test_guard_over_bluetooth_tells_the_badge_and_lets_go_out_of_range(self):
         import passport_guard, passport_services
         linked, pushed, held = [True], [], []

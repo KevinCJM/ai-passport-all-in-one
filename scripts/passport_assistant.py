@@ -22,7 +22,7 @@ from passport_identity import paired_port
 from passport_paths import access_help, helper, private_folder, repair_access, user_data, PACKAGED
 from passport_i18n import T
 
-VERSION='0.1.42-preview'
+VERSION='0.1.43-preview'
 LABEL='local.ai-passport.assistant'
 WINDOWS=sys.platform=='win32'
 UI_PORT=8768
